@@ -12,6 +12,7 @@ import (
 
 	"llmgw/internal/config"
 	"llmgw/internal/db"
+	"llmgw/internal/gateway"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -61,4 +62,12 @@ func TestServerTimeouts(t *testing.T) {
 	if srv.ReadHeaderTimeout != 10e9 || srv.ReadTimeout != 120e9 {
 		t.Errorf("read timeouts = %v / %v", srv.ReadHeaderTimeout, srv.ReadTimeout)
 	}
+}
+
+// Embeddings set PromptTokens but leave CompletionTokens nil; logging such a
+// record must not panic (a panic here also skipped the request-log write).
+func TestLogRecordEmbeddingTokens(t *testing.T) {
+	s := newTestServer(t)
+	p := 3
+	s.logRecord(&gateway.Record{Endpoint: "/v1/embeddings", StatusCode: http.StatusOK, PromptTokens: &p})
 }

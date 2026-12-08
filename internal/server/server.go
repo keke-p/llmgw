@@ -172,8 +172,12 @@ func (s *Server) logRecord(rec *gateway.Record) {
 	if rec.CancelledByClient {
 		attrs = append(attrs, "cancelled_by_client", true)
 	}
+	// Set independently: embeddings report prompt tokens but no completion tokens.
 	if rec.PromptTokens != nil {
-		attrs = append(attrs, "prompt_tokens", *rec.PromptTokens, "completion_tokens", *rec.CompletionTokens)
+		attrs = append(attrs, "prompt_tokens", *rec.PromptTokens)
+	}
+	if rec.CompletionTokens != nil {
+		attrs = append(attrs, "completion_tokens", *rec.CompletionTokens)
 	}
 	if rec.Error != "" {
 		attrs = append(attrs, "error", rec.Error)
