@@ -737,8 +737,12 @@ async function editAlias(a, providers) {
     const sel = h('select', {}, providers.map((p) => h('option', { value: p.id, selected: t && t.provider_id === p.id ? 'selected' : null }, p.name)));
     const model = h('input', { class: 'mono', value: t ? t.upstream_model : '', placeholder: '上流のモデル名' });
     const syncList = () => model.setAttribute('list', `models-${sel.value}`);
-    sel.addEventListener('change', syncList); syncList();
-    const row = h('div', { class: 'target-row' }, sel, model,
+    // A model name belongs to one provider, so switching providers clears it.
+    sel.addEventListener('change', () => { syncList(); model.value = ''; });
+    syncList();
+    // Clearing also empties the datalist filter, so focusing shows every candidate.
+    const clearBtn = h('button', { class: 'small', type: 'button', title: 'モデル名をクリア', onclick: () => { model.value = ''; model.focus(); } }, 'クリア');
+    const row = h('div', { class: 'target-row' }, sel, model, clearBtn,
       h('button', { class: 'small', title: '上へ', onclick: () => { if (row.previousSibling) list.insertBefore(row, row.previousSibling); } }, '↑'),
       h('button', { class: 'small danger', onclick: () => row.remove() }, '✕'));
     row.getValue = () => ({ provider_id: parseInt(sel.value, 10), upstream_model: model.value.trim() });
