@@ -208,8 +208,14 @@ func writeTargets(ctx context.Context, tx *sql.Tx, aliasID int64, targets []Targ
 		return err
 	}
 	for i, t := range targets {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO alias_targets(alias_id, provider_id, upstream_model, priority)
-			VALUES (?, ?, ?, ?)`, aliasID, t.Provider.ID, t.UpstreamModel, i); err != nil {
+		var providerID, targetAliasID sql.NullInt64
+		if t.TargetAlias != nil {
+			targetAliasID = sql.NullInt64{Int64: t.TargetAlias.ID, Valid: true}
+		} else {
+			providerID = sql.NullInt64{Int64: t.Provider.ID, Valid: true}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO alias_targets(alias_id, provider_id, upstream_model, target_alias_id, priority)
+			VALUES (?, ?, ?, ?, ?)`, aliasID, providerID, t.UpstreamModel, targetAliasID, i); err != nil {
 			return classify(err)
 		}
 	}
@@ -271,9 +277,40 @@ func (s *Store) UpdateAlias(ctx context.Context, a *Alias, replaceTargets bool) 
 func (s *Store) DeleteAlias(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM aliases WHERE id = ?`, id)
 	if err != nil {
-		return err
+		return classify(err) // ErrInUse: referenced by another alias
 	}
 	return mustAffect(res)
+}
+
+// AliasReferrers returns the names of aliases that list alias id as a target.
+func (s *Store) AliasReferrers(ctx context.Context, id int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.name FROM alias_targets t JOIN aliases a ON a.id = t.alias_id
+		WHERE t.target_alias_id = ? ORDER BY a.name`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// AliasReaches reports whether alias from lists alias to as a target,
+// directly or through other aliases.
+func (s *Store) AliasReaches(ctx context.Context, from, to int64) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE r(id) AS (
+			SELECT ?
+			UNION
+			SELECT t.target_alias_id FROM alias_targets t JOIN r ON t.alias_id = r.id WHERE t.target_alias_id IS NOT NULL
+		) SELECT COUNT(*) FROM r WHERE id = ?`, from, to).Scan(&n)
+	return n > 0, err
 }
 
 // ResolveAliasAny loads an alias by exact name, enabled or not, with all targets.

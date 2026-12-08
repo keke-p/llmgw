@@ -183,7 +183,10 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
 
 ### aliases
 - `id`, `name`（公開モデル名・一意）, `enabled`, `description`
-- **targets**（1エイリアスに複数可）：`provider_id`, `upstream_model`, `priority`
+- **targets**（1エイリアスに複数可）：`provider_id`, `upstream_model`, `priority`。または `target_alias_id`（別のエイリアス）
+  - エイリアスを指定したターゲットは、リクエスト時にそのエイリアスのターゲット列に展開する（入れ子可・最大8段）。参照先の設定（タイムアウト・パラメータ上書き・モデル情報）も適用し、参照元で設定した項目が優先する
+  - 自分自身や循環する参照は保存時に拒否する。参照されているエイリアスは削除できない。無効な参照先エイリアスは展開しない
+  - キーの許可エイリアスは、呼び出したエイリアスについてのみ判定する
   - 先頭ターゲットが接続失敗・応答開始前の 5xx の場合、次の priority にフォールバック（ストリーム開始後のフォールバックはしない。条件の詳細は 3.7）
 - **タイムアウト設定**：`ttft_timeout`, `idle_timeout`, `max_duration`, `fallback_on_ttft_timeout`（いずれも未設定ならプロバイダ／全体デフォルトを継承）
 - **パラメータ上書き**（JSON）：受信形式に関係なく、内部共通形式の段階で適用する

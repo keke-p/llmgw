@@ -183,14 +183,14 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 		return
 	}
 
-	prm := params.Parse(c.Alias.Params)
 	queuedOut := func() {
 		rec.CancelledByClient, rec.StatusCode, rec.Error = true, 499, "client disconnected while queued"
 	}
 	// Key slot: held for the whole request, released once the last upstream
 	// connection is closed (attempts return only after that).
 	if name, limit := keySlot(c.Principal); limit > 0 {
-		first := timeouts.Resolve(settings, c.Alias.Targets[0].Provider, c.Alias)
+		t0 := c.Alias.Targets[0]
+		first := timeouts.Resolve(settings, t0.Provider, t0.Settings(c.Alias))
 		rel, ge, gone := e.acquire(r.Context(), name, limit, first.Queue.D, rec)
 		if gone {
 			queuedOut()
@@ -206,7 +206,9 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 	var deadline time.Time
 	started := false
 	for i, t := range c.Alias.Targets {
-		eff := timeouts.Resolve(settings, t.Provider, c.Alias)
+		ta := t.Settings(c.Alias) // merged settings when reached through another alias
+		eff := timeouts.Resolve(settings, t.Provider, ta)
+		prm := params.Parse(ta.Params)
 		// Provider slot: per attempt; queue time does not count towards max_duration.
 		name, limit := providerSlot(t.Provider)
 		relP, ge, gone := e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
@@ -282,6 +284,9 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 
 	start := e.Clock.Now()
 	at := Attempt{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, UpstreamModel: t.UpstreamModel}
+	if t.Alias != nil && t.Alias.ID != c.Alias.ID {
+		at.ViaAlias = t.Alias.Name
+	}
 	defer func() {
 		at.DurationMS = e.Clock.Now().Sub(start).Milliseconds()
 		switch {

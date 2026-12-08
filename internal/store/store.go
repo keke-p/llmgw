@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	prm "llmgw/internal/params"
 	"llmgw/internal/secret"
 )
 
@@ -90,13 +91,42 @@ func (m ModelInfo) encode() string {
 	return string(b)
 }
 
-// Target is one upstream for an alias.
+// Target is one entry of an alias's target list: either an upstream
+// (Provider + UpstreamModel) or another alias (TargetAlias).
 type Target struct {
 	ID            int64
-	Provider      *Provider
+	Provider      *Provider // nil when TargetAlias is set
 	UpstreamModel string
 	Priority      int
+	// TargetAlias is the referenced alias of an alias target. It is set only
+	// by GetAlias/ListAliasesFull/ResolveAliasAny; ResolveAlias expands alias
+	// targets into the referenced alias's upstream targets.
+	TargetAlias *AliasRef
+	// Alias holds the settings (timeouts, params, model info) that apply to
+	// this target. ResolveAlias sets it on every target: the resolved alias
+	// itself for its own targets, or the merge of the referencing and the
+	// referenced aliases (referencing alias wins) for expanded targets.
+	Alias *Alias
 }
+
+// AliasRef identifies an alias referenced as a target.
+type AliasRef struct {
+	ID      int64
+	Name    string
+	Enabled bool
+}
+
+// Settings returns the alias whose settings apply to the target, falling back
+// to a when the target was not produced by ResolveAlias.
+func (t Target) Settings(a *Alias) *Alias {
+	if t.Alias != nil {
+		return t.Alias
+	}
+	return a
+}
+
+// IsAlias reports whether the target references another alias.
+func (t Target) IsAlias() bool { return t.TargetAlias != nil }
 
 // Store wraps the database.
 type Store struct {
@@ -127,8 +157,15 @@ func CandidateNames(name string) []string {
 const aliasCols = `id, name, enabled, description, ttft_timeout_ms, idle_timeout_ms,
 	max_duration_ms, fallback_on_ttft_timeout, params_json, model_info_json, created_at`
 
+// maxAliasDepth bounds alias-to-alias expansion (cycles are also rejected
+// when saving, and skipped here).
+const maxAliasDepth = 8
+
 // ResolveAlias finds an enabled alias by public name and loads its targets with
-// enabled providers. It returns ErrNotFound for unknown or disabled aliases.
+// enabled providers. Targets that reference another (enabled) alias are
+// replaced, in place, by that alias's targets, recursively; each target's
+// Alias carries the merged settings that apply to it. It returns ErrNotFound
+// for unknown or disabled aliases.
 func (s *Store) ResolveAlias(ctx context.Context, name string) (*Alias, error) {
 	var a *Alias
 	for _, cand := range CandidateNames(name) {
@@ -146,12 +183,86 @@ func (s *Store) ResolveAlias(ctx context.Context, name string) (*Alias, error) {
 	if a == nil || !a.Enabled {
 		return nil, ErrNotFound
 	}
-	targets, err := s.targets(ctx, a.ID, true)
+	targets, err := s.expandTargets(ctx, a.ID, a, true, map[int64]bool{a.ID: true}, 0)
 	if err != nil {
 		return nil, err
 	}
 	a.Targets = targets
 	return a, nil
+}
+
+// ExpandAlias returns the upstream targets a request to a would try, in order,
+// like ResolveAlias but including targets whose provider is disabled. Used to
+// show the effective target list in the admin UI.
+func (s *Store) ExpandAlias(ctx context.Context, a *Alias) ([]Target, error) {
+	return s.expandTargets(ctx, a.ID, a, false, map[int64]bool{a.ID: true}, 0)
+}
+
+// expandTargets returns the upstream targets of alias id, expanding alias
+// targets. eff is the settings for id's own targets.
+func (s *Store) expandTargets(ctx context.Context, id int64, eff *Alias, enabledOnly bool, seen map[int64]bool, depth int) ([]Target, error) {
+	ts, err := s.targets(ctx, id, enabledOnly)
+	if err != nil {
+		return nil, err
+	}
+	var out []Target
+	for _, t := range ts {
+		if !t.IsAlias() {
+			t.Alias = eff
+			out = append(out, t)
+			continue
+		}
+		ref := t.TargetAlias
+		if !ref.Enabled || seen[ref.ID] || depth >= maxAliasDepth {
+			continue
+		}
+		inner, err := scanAlias(s.db.QueryRowContext(ctx, `SELECT `+aliasCols+` FROM aliases WHERE id = ?`, ref.ID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		seen[ref.ID] = true
+		sub, err := s.expandTargets(ctx, inner.ID, MergeAlias(eff, inner), enabledOnly, seen, depth+1)
+		delete(seen, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub...)
+	}
+	return out, nil
+}
+
+// MergeAlias returns the settings for targets that outer reaches through
+// inner: inner's settings with every field outer sets taking precedence. The
+// result is named after inner.
+func MergeAlias(outer, inner *Alias) *Alias {
+	m := *inner
+	m.Targets = nil
+	if outer.TTFTTimeout != nil {
+		m.TTFTTimeout = outer.TTFTTimeout
+	}
+	if outer.IdleTimeout != nil {
+		m.IdleTimeout = outer.IdleTimeout
+	}
+	if outer.MaxDuration != nil {
+		m.MaxDuration = outer.MaxDuration
+	}
+	if outer.FallbackOnTTFTTimeout != nil {
+		m.FallbackOnTTFTTimeout = outer.FallbackOnTTFTTimeout
+	}
+	m.Params = prm.Merge(outer.Params, inner.Params)
+	if outer.ModelInfo.ContextLength != nil {
+		m.ModelInfo.ContextLength = outer.ModelInfo.ContextLength
+	}
+	if outer.ModelInfo.Tools != nil {
+		m.ModelInfo.Tools = outer.ModelInfo.Tools
+	}
+	if outer.ModelInfo.Vision != nil {
+		m.ModelInfo.Vision = outer.ModelInfo.Vision
+	}
+	return &m
 }
 
 // ListAliases returns all aliases (without targets), ordered by name.
@@ -212,34 +323,58 @@ const providerCols = `p.id, p.name, p.type, p.base_url, p.api_key_enc, p.support
 	p.max_duration_ms, p.max_concurrency, p.enabled, p.health_status, p.health_error,
 	p.health_checked_at, p.models_json, p.created_at, p.updated_at`
 
+// targets loads an alias's target list in priority order. Upstream targets
+// whose provider is disabled are skipped when enabledProvidersOnly is set.
 func (s *Store) targets(ctx context.Context, aliasID int64, enabledProvidersOnly bool) ([]Target, error) {
-	q := `SELECT t.id, t.upstream_model, t.priority, ` + providerCols + `
-		FROM alias_targets t JOIN providers p ON p.id = t.provider_id
-		WHERE t.alias_id = ?`
-	if enabledProvidersOnly {
-		q += ` AND p.enabled = 1`
-	}
-	q += ` ORDER BY t.priority, t.id`
-	rows, err := s.db.QueryContext(ctx, q, aliasID)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.provider_id, t.upstream_model, t.priority,
+		t.target_alias_id, ta.name, ta.enabled
+		FROM alias_targets t LEFT JOIN aliases ta ON ta.id = t.target_alias_id
+		WHERE t.alias_id = ? ORDER BY t.priority, t.id`, aliasID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Target
-	for rows.Next() {
-		var t Target
-		dest := []any{&t.ID, &t.UpstreamModel, &t.Priority}
-		p, pdest := s.providerDest()
-		if err := rows.Scan(append(dest, pdest...)...); err != nil {
-			return nil, err
-		}
-		if err := p.finish(s.secretKey); err != nil {
-			return nil, err
-		}
-		t.Provider = p.Provider
-		out = append(out, t)
+	type row struct {
+		t          Target
+		providerID sql.NullInt64
 	}
-	return out, rows.Err()
+	var list []row
+	for rows.Next() {
+		var r row
+		var refID sql.NullInt64
+		var refName sql.NullString
+		var refEnabled sql.NullInt64
+		if err := rows.Scan(&r.t.ID, &r.providerID, &r.t.UpstreamModel, &r.t.Priority, &refID, &refName, &refEnabled); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if refID.Valid {
+			r.t.TargetAlias = &AliasRef{ID: refID.Int64, Name: refName.String, Enabled: refEnabled.Int64 != 0}
+		}
+		list = append(list, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []Target
+	providers := map[int64]*Provider{}
+	for _, r := range list {
+		if r.providerID.Valid {
+			p, ok := providers[r.providerID.Int64]
+			if !ok {
+				if p, err = s.GetProvider(ctx, r.providerID.Int64); err != nil {
+					return nil, err
+				}
+				providers[p.ID] = p
+			}
+			if enabledProvidersOnly && !p.Enabled {
+				continue
+			}
+			r.t.Provider = p
+		}
+		out = append(out, r.t)
+	}
+	return out, nil
 }
 
 // GetProvider loads one provider.

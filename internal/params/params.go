@@ -46,6 +46,49 @@ func Parse(raw json.RawMessage) *Params {
 	return &p
 }
 
+// Merge combines two aliases' raw parameter rules for an alias (outer) that
+// reaches targets through another alias (inner): defaults and overrides are
+// merged key by key with outer winning, and outer's system prompt rule, if
+// any, replaces inner's. Invalid input is treated as empty.
+func Merge(outer, inner json.RawMessage) json.RawMessage {
+	o, i := decodeLoose(outer), decodeLoose(inner)
+	m := Params{Defaults: map[string]any{}, Overrides: map[string]any{}, SystemPrompt: i.SystemPrompt}
+	for _, p := range []Params{i, o} {
+		for k, v := range p.Defaults {
+			m.Defaults[k] = v
+		}
+		for k, v := range p.Overrides {
+			m.Overrides[k] = v
+		}
+	}
+	if o.SystemPrompt != nil && o.SystemPrompt.Mode != "" {
+		m.SystemPrompt = o.SystemPrompt
+	}
+	out := map[string]any{}
+	if len(m.Defaults) > 0 {
+		out["defaults"] = m.Defaults
+	}
+	if len(m.Overrides) > 0 {
+		out["overrides"] = m.Overrides
+	}
+	if m.SystemPrompt != nil && m.SystemPrompt.Mode != "" {
+		out["system_prompt"] = m.SystemPrompt
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
+}
+
+func decodeLoose(raw json.RawMessage) Params {
+	var p Params
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	return p
+}
+
 // known common parameter names; everything else is an Ollama option.
 var known = map[string]bool{
 	"temperature": true, "top_p": true, "top_k": true, "seed": true, "max_tokens": true, "stop": true,

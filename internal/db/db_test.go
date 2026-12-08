@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -74,5 +75,64 @@ func TestForeignKeyRestrict(t *testing.T) {
 	d.QueryRowContext(ctx, `SELECT COUNT(*) FROM alias_targets`).Scan(&n)
 	if n != 0 {
 		t.Errorf("targets should cascade, got %d", n)
+	}
+}
+
+// Migration 0003 rebuilds alias_targets; existing upstream targets must survive.
+func TestMigrateAliasTargetsKeepsRows(t *testing.T) {
+	ctx := context.Background()
+	d, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "m.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ms, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.version < 3 {
+			if err := applyMigration(ctx, d, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO providers(id, name, type, base_url, created_at, updated_at) VALUES (1, 'p', 'ollama', 'http://x', 0, 0)`,
+		`INSERT INTO aliases(id, name, created_at, updated_at) VALUES (1, 'a', 0, 0)`,
+		`INSERT INTO alias_targets(id, alias_id, provider_id, upstream_model, priority) VALUES (7, 1, 1, 'm', 2)`,
+	} {
+		if _, err := d.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	var id, pid, prio int
+	var model string
+	if err := d.QueryRowContext(ctx, `SELECT id, provider_id, upstream_model, priority FROM alias_targets WHERE target_alias_id IS NULL`).
+		Scan(&id, &pid, &model, &prio); err != nil || id != 7 || pid != 1 || model != "m" || prio != 2 {
+		t.Errorf("row = %d %d %q %d, %v", id, pid, model, prio, err)
+	}
+	// Deleting a provider in use is still refused; an alias referenced by another alias too.
+	if _, err := d.ExecContext(ctx, `DELETE FROM providers WHERE id = 1`); err == nil {
+		t.Error("provider in use was deleted")
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO aliases(id, name, created_at, updated_at) VALUES (2, 'b', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO alias_targets(alias_id, target_alias_id) VALUES (2, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `DELETE FROM aliases WHERE id = 1`); err == nil {
+		t.Error("referenced alias was deleted")
+	}
+	// A target must be exactly one of provider or alias.
+	if _, err := d.ExecContext(ctx, `INSERT INTO alias_targets(alias_id) VALUES (2)`); err == nil {
+		t.Error("target without provider or alias accepted")
 	}
 }

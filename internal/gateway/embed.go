@@ -41,12 +41,12 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 		fail(gwerr.New(http.StatusServiceUnavailable, gwerr.Overloaded, "no available upstream for model %q", c.Alias.Name))
 		return
 	}
-	prm := params.Parse(c.Alias.Params)
 	queuedOut := func() {
 		rec.CancelledByClient, rec.StatusCode, rec.Error = true, 499, "client disconnected while queued"
 	}
 	if name, limit := keySlot(c.Principal); limit > 0 {
-		first := timeouts.Resolve(settings, c.Alias.Targets[0].Provider, c.Alias)
+		t0 := c.Alias.Targets[0]
+		first := timeouts.Resolve(settings, t0.Provider, t0.Settings(c.Alias))
 		rel, ge, gone := e.acquire(r.Context(), name, limit, first.Queue.D, rec)
 		if gone {
 			queuedOut()
@@ -59,7 +59,9 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 		defer rel()
 	}
 	for i, t := range c.Alias.Targets {
-		eff := timeouts.Resolve(settings, t.Provider, c.Alias)
+		ta := t.Settings(c.Alias) // merged settings when reached through another alias
+		eff := timeouts.Resolve(settings, t.Provider, ta)
+		prm := params.Parse(ta.Params)
 		name, limit := providerSlot(t.Provider)
 		relP, ge, gone := e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
 		if gone {
@@ -96,6 +98,9 @@ func (e *Engine) embedAttempt(parent context.Context, c *EmbedCall, t store.Targ
 
 	start := e.Clock.Now()
 	at := Attempt{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, UpstreamModel: t.UpstreamModel}
+	if t.Alias != nil && t.Alias.ID != c.Alias.ID {
+		at.ViaAlias = t.Alias.Name
+	}
 	defer func() {
 		at.DurationMS = e.Clock.Now().Sub(start).Milliseconds()
 		if res.err == nil && !res.clientGone {

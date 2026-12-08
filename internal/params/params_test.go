@@ -141,3 +141,20 @@ func TestEmbedOptions(t *testing.T) {
 		t.Errorf("opts=%v ka=%s", opts, ka)
 	}
 }
+
+func TestMerge(t *testing.T) {
+	outer := json.RawMessage(`{"defaults":{"temperature":0.9},"overrides":{"num_ctx":8192}}`)
+	inner := json.RawMessage(`{"defaults":{"temperature":0.3,"top_k":5},"overrides":{"num_ctx":4096,"keep_alive":"5m"},"system_prompt":{"mode":"prepend","text":"inner"}}`)
+	p := Parse(Merge(outer, inner))
+	if p.Defaults["temperature"] != 0.9 || p.Defaults["top_k"] != 5.0 || p.Overrides["num_ctx"] != 8192.0 ||
+		p.Overrides["keep_alive"] != "5m" || p.SystemPrompt == nil || p.SystemPrompt.Text != "inner" {
+		t.Errorf("merged = %+v %+v", p, p.SystemPrompt)
+	}
+	p = Parse(Merge(json.RawMessage(`{"system_prompt":{"mode":"replace","text":"outer"}}`), inner))
+	if p.SystemPrompt.Mode != "replace" || p.SystemPrompt.Text != "outer" {
+		t.Errorf("system prompt = %+v", p.SystemPrompt)
+	}
+	if got := string(Merge(nil, json.RawMessage(`garbage`))); got != "{}" {
+		t.Errorf("empty merge = %s", got)
+	}
+}

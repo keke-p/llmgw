@@ -697,18 +697,19 @@ route('aliases', async () => {
   const rows = aliases.data.map((a) => h('tr', {},
     h('td', {}, h('strong', { class: 'mono' }, a.name), a.enabled ? null : [' ', badge('無効')],
       a.description ? h('div', { class: 'small muted' }, a.description) : null),
-    h('td', {}, a.targets.map((t, i) => h('div', { class: 'small' }, `${i + 1}. `, h('span', {}, t.provider_name), ' → ',
-      h('span', { class: 'mono' }, t.upstream_model), t.provider_enabled ? null : [' ', badge('プロバイダ無効', 'warn')]))),
+    h('td', {}, a.targets.map((t, i) => h('div', { class: 'small' }, `${i + 1}. `, t.type === 'alias'
+      ? [badge('エイリアス'), ' ', h('span', { class: 'mono' }, t.alias_name), t.alias_enabled ? null : [' ', badge('エイリアス無効', 'warn')]]
+      : [h('span', {}, t.provider_name), ' → ', h('span', { class: 'mono' }, t.upstream_model), t.provider_enabled ? null : [' ', badge('プロバイダ無効', 'warn')]]))),
     h('td', { class: 'small' }, Object.keys(a.params || {}).length ? Object.keys(a.params).join(', ') : '—'),
     h('td', { class: 'actions' },
       h('a', { class: 'btn small', href: `#/playground/${encodeURIComponent(a.name)}` }, 'Playgroundで試す'), ' ',
-      h('button', { class: 'small', onclick: () => editAlias(a, prov.data) }, '編集'), ' ',
+      h('button', { class: 'small', onclick: () => editAlias(a, prov.data, aliases.data) }, '編集'), ' ',
       h('button', { class: 'small danger', onclick: async () => {
         if (await confirmDialog(`エイリアス「${a.name}」を削除します。`, '削除')) { await guard(() => api('DELETE', `/aliases/${a.id}`)); render(); }
       } }, '削除'))));
   return h('div', {},
     h('h1', {}, 'モデルエイリアス', h('span', { class: 'spacer' }),
-      h('button', { class: 'primary', onclick: () => editAlias(null, prov.data), disabled: !prov.data.length }, '+ エイリアスを追加')),
+      h('button', { class: 'primary', onclick: () => editAlias(null, prov.data, aliases.data), disabled: !prov.data.length }, '+ エイリアスを追加')),
     prov.data.length ? null : h('p', { class: 'muted' }, '先にプロバイダを登録してください。'),
     h('table', {}, h('thead', {}, h('tr', {}, ['公開モデル名', 'ターゲット（優先順）', 'パラメータ', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 4, class: 'muted' }, 'エイリアスがありません')))));
@@ -724,7 +725,7 @@ function jsonArea(value, rows = 4) {
   return ta;
 }
 
-async function editAlias(a, providers) {
+async function editAlias(a, providers, allAliases = []) {
   const isNew = !a;
   a = a || { name: '', description: '', enabled: true, targets: [], params: {}, model_info: {}, fallback_on_ttft_timeout: null, effective: [] };
   const name = h('input', { value: a.name, class: 'mono', placeholder: '例: qwen3-coder / claude-sonnet-4-5' });
@@ -733,19 +734,33 @@ async function editAlias(a, providers) {
   const list = h('div', {});
   const datalists = h('div', {});
   providers.forEach((p) => datalists.append(h('datalist', { id: `models-${p.id}` }, p.models.map((m) => h('option', { value: m })))));
+  // A target is an upstream (provider + model) or another alias, whose targets
+  // are tried in its place. The alias being edited is not offered.
+  const otherAliases = allAliases.filter((x) => x.id !== a.id);
   const addRow = (t) => {
-    const sel = h('select', {}, providers.map((p) => h('option', { value: p.id, selected: t && t.provider_id === p.id ? 'selected' : null }, p.name)));
-    const model = h('input', { class: 'mono', value: t ? t.upstream_model : '', placeholder: '上流のモデル名' });
-    const syncList = () => model.setAttribute('list', `models-${sel.value}`);
-    // A model name belongs to one provider, so switching providers clears it.
-    sel.addEventListener('change', () => { syncList(); model.value = ''; });
-    syncList();
+    const cur = t ? (t.type === 'alias' ? `a:${t.alias_id}` : `p:${t.provider_id}`) : `p:${(providers[0] || {}).id}`;
+    const opt = (v, label) => h('option', { value: v, selected: v === cur ? 'selected' : null }, label);
+    const sel = h('select', {},
+      h('optgroup', { label: 'プロバイダ' }, providers.map((p) => opt(`p:${p.id}`, p.name))),
+      otherAliases.length ? h('optgroup', { label: 'エイリアス' }, otherAliases.map((x) => opt(`a:${x.id}`, x.name + (x.enabled ? '' : '（無効）')))) : null);
+    const model = h('input', { class: 'mono', value: t && t.type !== 'alias' ? t.upstream_model : '', placeholder: '上流のモデル名' });
+    const isAlias = () => sel.value.startsWith('a:');
+    const id = () => parseInt(sel.value.slice(2), 10);
     // Clearing also empties the datalist filter, so focusing shows every candidate.
     const clearBtn = h('button', { class: 'small', type: 'button', title: 'モデル名をクリア', onclick: () => { model.value = ''; model.focus(); } }, 'クリア');
-    const row = h('div', { class: 'target-row' }, sel, model, clearBtn,
+    const aliasNote = h('span', { class: 'muted small grow' }, 'このエイリアスのターゲットを順に試行（設定はこちらが優先）');
+    const sync = () => {
+      model.setAttribute('list', isAlias() ? '' : `models-${id()}`);
+      model.hidden = clearBtn.hidden = isAlias();
+      aliasNote.hidden = !isAlias();
+    };
+    // A model name belongs to one provider, so switching providers clears it.
+    sel.addEventListener('change', () => { sync(); model.value = ''; });
+    sync();
+    const row = h('div', { class: 'target-row' }, sel, model, clearBtn, aliasNote,
       h('button', { class: 'small', title: '上へ', onclick: () => { if (row.previousSibling) list.insertBefore(row, row.previousSibling); } }, '↑'),
       h('button', { class: 'small danger', onclick: () => row.remove() }, '✕'));
-    row.getValue = () => ({ provider_id: parseInt(sel.value, 10), upstream_model: model.value.trim() });
+    row.getValue = () => (isAlias() ? { alias_id: id() } : { provider_id: id(), upstream_model: model.value.trim() });
     list.append(row);
   };
   (a.targets.length ? a.targets : [null]).forEach(addRow);
@@ -761,7 +776,9 @@ async function editAlias(a, providers) {
   const fb = h('select', {}, [['', '継承'], ['true', 'する'], ['false', 'しない']].map(([v, l]) =>
     h('option', { value: v, selected: String(a.fallback_on_ttft_timeout ?? '') === v ? 'selected' : null }, l)));
   const effTable = a.effective.length ? h('table', {}, h('thead', {}, h('tr', {}, ['ターゲット', '接続', 'キュー', 'TTFT', '無通信', '全体', 'TTFT時FB'].map((t) => h('th', {}, t)))),
-    h('tbody', {}, a.effective.map((e) => h('tr', {}, h('td', {}, e.provider_name),
+    h('tbody', {}, a.effective.map((e) => h('tr', {}, h('td', {}, e.provider_name, ' → ', h('span', { class: 'mono' }, e.upstream_model),
+        e.provider_enabled ? null : [' ', badge('無効', 'warn')],
+        e.via_alias ? h('div', { class: 'muted small' }, `エイリアス ${e.via_alias} 経由`) : null),
       ['connect_timeout', 'queue_timeout', 'ttft_timeout', 'idle_timeout', 'max_duration'].map((k) =>
         h('td', { class: 'small' }, fmtDur(e[k].ms), h('div', { class: 'muted' }, srcLabel[e[k].source] || e[k].source))),
       h('td', {}, e.fallback_on_ttft_timeout ? 'する' : 'しない'))))) : h('p', { class: 'muted small' }, '保存後に実効値が表示されます');
@@ -785,7 +802,7 @@ async function editAlias(a, providers) {
     list, h('button', { class: 'small', onclick: () => addRow(null) }, '+ ターゲットを追加'),
     h('h2', {}, 'タイムアウト'),
     h('div', { class: 'grid2' }, toEls, field('TTFTタイムアウト時にフォールバック', fb)),
-    h('h2', {}, '実効値（どこから継承したか）'), effTable,
+    h('h2', {}, '実効値（試行する上流の順。どこから継承したか）'), effTable,
     h('h2', {}, 'パラメータ上書き'),
     h('div', { class: 'grid2' },
       field('defaults（未指定時のみ適用・JSON）', defaults, '例: {"temperature": 0.7}'),
@@ -1062,7 +1079,7 @@ async function showLog(id) {
     ['エラー', l.error || '—'], ['クライアント', `${l.client_ip || '—'}  ${l.user_agent || ''}`],
   ];
   const attempts = (l.attempts || []).length ? h('table', {}, h('thead', {}, h('tr', {}, ['#', 'プロバイダ', 'モデル', '結果', 'ステータス', '所要', 'エラー'].map((t) => h('th', {}, t)))),
-    h('tbody', {}, l.attempts.map((a, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, a.provider), h('td', { class: 'mono small' }, a.upstream_model),
+    h('tbody', {}, l.attempts.map((a, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, a.provider, a.via_alias ? h('div', { class: 'muted small' }, `${a.via_alias} 経由`) : null), h('td', { class: 'mono small' }, a.upstream_model),
       h('td', {}, badge(a.result, a.result === 'ok' ? 'ok' : 'err')), h('td', {}, a.status || '—'), h('td', {}, fmtMs(a.duration_ms)),
       h('td', { class: 'small' }, a.error || ''))))) : h('p', { class: 'muted' }, 'なし');
   await modal(`ログ #${l.id}`, h('div', {},

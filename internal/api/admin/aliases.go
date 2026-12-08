@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -21,17 +22,28 @@ func (a *API) registerAliases(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /admin/api/aliases/{id}", a.protected(a.deleteAlias))
 }
 
+// targetJSON is one entry of an alias's target list: an upstream (provider_*,
+// upstream_model) or, with type "alias", another alias (alias_*).
 type targetJSON struct {
-	ProviderID      int64  `json:"provider_id"`
-	ProviderName    string `json:"provider_name"`
-	ProviderType    string `json:"provider_type"`
+	Type            string `json:"type"` // provider | alias
+	ProviderID      int64  `json:"provider_id,omitempty"`
+	ProviderName    string `json:"provider_name,omitempty"`
+	ProviderType    string `json:"provider_type,omitempty"`
 	ProviderEnabled bool   `json:"provider_enabled"`
-	UpstreamModel   string `json:"upstream_model"`
+	UpstreamModel   string `json:"upstream_model,omitempty"`
+	AliasID         int64  `json:"alias_id,omitempty"`
+	AliasName       string `json:"alias_name,omitempty"`
+	AliasEnabled    bool   `json:"alias_enabled,omitempty"`
 }
 
+// effectiveJSON is one upstream a request would try, in order, after alias
+// targets are expanded.
 type effectiveJSON struct {
 	ProviderID            int64     `json:"provider_id"`
 	ProviderName          string    `json:"provider_name"`
+	ProviderEnabled       bool      `json:"provider_enabled"`
+	UpstreamModel         string    `json:"upstream_model"`
+	ViaAlias              string    `json:"via_alias,omitempty"`
 	ConnectTimeout        valueJSON `json:"connect_timeout"`
 	QueueTimeout          valueJSON `json:"queue_timeout"`
 	TTFTTimeout           valueJSON `json:"ttft_timeout"`
@@ -56,7 +68,7 @@ type aliasJSON struct {
 	CreatedAt             time.Time       `json:"created_at"`
 }
 
-func aliasToJSON(al *store.Alias, s store.Settings) aliasJSON {
+func (a *API) aliasToJSON(ctx context.Context, al *store.Alias, s store.Settings) aliasJSON {
 	j := aliasJSON{ID: al.ID, Name: al.Name, Description: al.Description, Enabled: al.Enabled,
 		Targets: []targetJSON{}, TTFTTimeoutMS: msOrNil(al.TTFTTimeout), IdleTimeoutMS: msOrNil(al.IdleTimeout),
 		MaxDurationMS: msOrNil(al.MaxDuration), FallbackOnTTFTTimeout: al.FallbackOnTTFTTimeout,
@@ -65,12 +77,28 @@ func aliasToJSON(al *store.Alias, s store.Settings) aliasJSON {
 		j.Params = json.RawMessage("{}")
 	}
 	for _, t := range al.Targets {
-		j.Targets = append(j.Targets, targetJSON{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name,
+		if t.IsAlias() {
+			j.Targets = append(j.Targets, targetJSON{Type: "alias", AliasID: t.TargetAlias.ID,
+				AliasName: t.TargetAlias.Name, AliasEnabled: t.TargetAlias.Enabled})
+			continue
+		}
+		j.Targets = append(j.Targets, targetJSON{Type: "provider", ProviderID: t.Provider.ID, ProviderName: t.Provider.Name,
 			ProviderType: t.Provider.Type, ProviderEnabled: t.Provider.Enabled, UpstreamModel: t.UpstreamModel})
-		e := timeouts.Resolve(s, t.Provider, al)
-		j.Effective = append(j.Effective, effectiveJSON{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name,
+	}
+	expanded, err := a.Store.ExpandAlias(ctx, al)
+	if err != nil {
+		a.Log.Error("expand alias", "err", err, "alias", al.Name)
+	}
+	for _, t := range expanded {
+		e := timeouts.Resolve(s, t.Provider, t.Settings(al))
+		ej := effectiveJSON{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, ProviderEnabled: t.Provider.Enabled,
+			UpstreamModel:  t.UpstreamModel,
 			ConnectTimeout: val(e.Connect), QueueTimeout: val(e.Queue), TTFTTimeout: val(e.TTFT),
-			IdleTimeout: val(e.Idle), MaxDuration: val(e.MaxDuration), FallbackOnTTFTTimeout: e.FallbackOnTTFT})
+			IdleTimeout: val(e.Idle), MaxDuration: val(e.MaxDuration), FallbackOnTTFTTimeout: e.FallbackOnTTFT}
+		if t.Alias != nil && t.Alias.ID != al.ID {
+			ej.ViaAlias = t.Alias.Name
+		}
+		j.Effective = append(j.Effective, ej)
 	}
 	return j
 }
@@ -84,7 +112,7 @@ func (a *API) listAliases(w http.ResponseWriter, r *http.Request, _ *actor) {
 	s := a.settings(r.Context())
 	out := make([]aliasJSON, 0, len(list))
 	for _, al := range list {
-		out = append(out, aliasToJSON(al, s))
+		out = append(out, a.aliasToJSON(r.Context(), al, s))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }
@@ -105,7 +133,7 @@ func (a *API) loadAlias(w http.ResponseWriter, r *http.Request) (*store.Alias, b
 
 func (a *API) getAlias(w http.ResponseWriter, r *http.Request, _ *actor) {
 	if al, ok := a.loadAlias(w, r); ok {
-		writeJSON(w, http.StatusOK, aliasToJSON(al, a.settings(r.Context())))
+		writeJSON(w, http.StatusOK, a.aliasToJSON(r.Context(), al, a.settings(r.Context())))
 	}
 }
 
@@ -251,27 +279,11 @@ func (a *API) applyAliasInput(r *http.Request, al *store.Alias, raw map[string]j
 			}
 			al.ModelInfo = mi
 		case "targets":
-			var ts []struct {
-				ProviderID    int64  `json:"provider_id"`
-				UpstreamModel string `json:"upstream_model"`
+			ts, err := a.parseTargets(r, al, v)
+			if err != nil {
+				return false, nil, err
 			}
-			if err := json.Unmarshal(v, &ts); err != nil {
-				return false, nil, errors.New("targets must be an array of {provider_id, upstream_model}")
-			}
-			if len(ts) == 0 {
-				return false, nil, errors.New("at least one target is required")
-			}
-			al.Targets = nil
-			for i, t := range ts {
-				if strings.TrimSpace(t.UpstreamModel) == "" {
-					return false, nil, errors.New("targets[" + strconv.Itoa(i) + "].upstream_model is required")
-				}
-				p, err := a.Store.GetProvider(r.Context(), t.ProviderID)
-				if err != nil {
-					return false, nil, errors.New("targets[" + strconv.Itoa(i) + "]: provider " + strconv.FormatInt(t.ProviderID, 10) + " not found")
-				}
-				al.Targets = append(al.Targets, store.Target{Provider: p, UpstreamModel: strings.TrimSpace(t.UpstreamModel), Priority: i})
-			}
+			al.Targets = ts
 			replaceTargets = true
 		default:
 			d, err := optDuration(f, v)
@@ -290,6 +302,67 @@ func (a *API) applyAliasInput(r *http.Request, al *store.Alias, raw map[string]j
 		changed = append(changed, f)
 	}
 	return replaceTargets, changed, nil
+}
+
+// parseTargets decodes the targets field. Each element is an upstream
+// {"provider_id", "upstream_model"} or another alias {"alias_id"} or
+// {"alias": name}. An alias cannot reference itself, directly or indirectly.
+func (a *API) parseTargets(r *http.Request, al *store.Alias, v json.RawMessage) ([]store.Target, error) {
+	var ts []struct {
+		ProviderID    int64  `json:"provider_id"`
+		UpstreamModel string `json:"upstream_model"`
+		AliasID       int64  `json:"alias_id"`
+		Alias         string `json:"alias"`
+	}
+	if err := json.Unmarshal(v, &ts); err != nil {
+		return nil, errors.New("targets must be an array of {provider_id, upstream_model} or {alias_id}")
+	}
+	if len(ts) == 0 {
+		return nil, errors.New("at least one target is required")
+	}
+	ctx := r.Context()
+	var out []store.Target
+	for i, t := range ts {
+		at := "targets[" + strconv.Itoa(i) + "]"
+		if t.AliasID != 0 || t.Alias != "" {
+			if t.ProviderID != 0 || t.UpstreamModel != "" {
+				return nil, errors.New(at + ": specify either alias_id or provider_id/upstream_model, not both")
+			}
+			var ref *store.Alias
+			var err error
+			if t.AliasID != 0 {
+				ref, err = a.Store.GetAlias(ctx, t.AliasID)
+			} else {
+				ref, err = a.Store.ResolveAliasAny(ctx, strings.TrimSpace(t.Alias))
+			}
+			if err != nil {
+				return nil, errors.New(at + ": alias not found")
+			}
+			if al.ID != 0 {
+				if ref.ID == al.ID {
+					return nil, errors.New(at + ": an alias cannot target itself")
+				}
+				loop, err := a.Store.AliasReaches(ctx, ref.ID, al.ID)
+				if err != nil {
+					return nil, err
+				}
+				if loop {
+					return nil, errors.New(at + ": alias " + strconv.Quote(ref.Name) + " already targets this alias (circular reference)")
+				}
+			}
+			out = append(out, store.Target{TargetAlias: &store.AliasRef{ID: ref.ID, Name: ref.Name, Enabled: ref.Enabled}, Priority: i})
+			continue
+		}
+		if strings.TrimSpace(t.UpstreamModel) == "" {
+			return nil, errors.New(at + ".upstream_model is required")
+		}
+		p, err := a.Store.GetProvider(ctx, t.ProviderID)
+		if err != nil {
+			return nil, errors.New(at + ": provider " + strconv.FormatInt(t.ProviderID, 10) + " not found")
+		}
+		out = append(out, store.Target{Provider: p, UpstreamModel: strings.TrimSpace(t.UpstreamModel), Priority: i})
+	}
+	return out, nil
 }
 
 func (a *API) createAlias(w http.ResponseWriter, r *http.Request, act *actor) {
@@ -314,7 +387,7 @@ func (a *API) createAlias(w http.ResponseWriter, r *http.Request, act *actor) {
 	}
 	a.audit(r, act.Name, "alias.create", "alias", strconv.FormatInt(al.ID, 10), map[string]any{"name": al.Name})
 	al, _ = a.Store.GetAlias(r.Context(), al.ID)
-	writeJSON(w, http.StatusCreated, aliasToJSON(al, a.settings(r.Context())))
+	writeJSON(w, http.StatusCreated, a.aliasToJSON(r.Context(), al, a.settings(r.Context())))
 }
 
 func (a *API) updateAlias(w http.ResponseWriter, r *http.Request, act *actor) {
@@ -337,7 +410,7 @@ func (a *API) updateAlias(w http.ResponseWriter, r *http.Request, act *actor) {
 	}
 	a.audit(r, act.Name, "alias.update", "alias", strconv.FormatInt(al.ID, 10), map[string]any{"name": al.Name, "fields": changed})
 	al, _ = a.Store.GetAlias(r.Context(), al.ID)
-	writeJSON(w, http.StatusOK, aliasToJSON(al, a.settings(r.Context())))
+	writeJSON(w, http.StatusOK, a.aliasToJSON(r.Context(), al, a.settings(r.Context())))
 }
 
 func (a *API) deleteAlias(w http.ResponseWriter, r *http.Request, act *actor) {
@@ -346,6 +419,11 @@ func (a *API) deleteAlias(w http.ResponseWriter, r *http.Request, act *actor) {
 		return
 	}
 	if err := a.Store.DeleteAlias(r.Context(), al.ID); err != nil {
+		if errors.Is(err, store.ErrInUse) {
+			names, _ := a.Store.AliasReferrers(r.Context(), al.ID)
+			writeError(w, http.StatusConflict, "in_use", "alias is a target of other aliases: "+strings.Join(names, ", "))
+			return
+		}
 		storeErr(w, err, "alias")
 		return
 	}

@@ -73,7 +73,7 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 | `POST /providers/{id}/ollama/copy` `{source, destination}` | モデルをコピーする（204） |
 | `DELETE /providers/{id}/ollama/models?model=` | モデルを削除する（204。存在しなければ 404） |
 | `POST /providers/{id}/ollama/unload` `{model}` | モデルをメモリから降ろす（`keep_alive: 0`。204） |
-| `GET/POST /aliases`、`GET/PATCH/DELETE /aliases/{id}` | エイリアス。`targets` は配列の順が優先順。`effective` に実効タイムアウトと継承元が入る。`model_info`（`{"context_length": 正の整数, "tools": bool, "vision": bool}`、各キーは `null` か省略で自動判定）は `/api/v1/models` で返す値の上書き |
+| `GET/POST /aliases`、`GET/PATCH/DELETE /aliases/{id}` | エイリアス。`targets` は配列の順が優先順で、要素は `{provider_id, upstream_model}` か、別のエイリアスを指す `{alias_id}`／`{alias: "名前"}`（応答の `type` は `provider`／`alias`）。自分自身や循環する参照は 400、他のエイリアスから参照されているエイリアスの削除は 409。`effective` はエイリアス参照を展開した後の試行順で、経由したエイリアスを `via_alias` に入れる。`effective` に実効タイムアウトと継承元が入る。`model_info`（`{"context_length": 正の整数, "tools": bool, "vision": bool}`、各キーは `null` か省略で自動判定）は `/api/v1/models` で返す値の上書き |
 | `GET/PATCH /settings` | 設定。時間は ms で指定する |
 | `GET /logs`、`GET /logs/{id}`、`GET /logs/export` | ログ。絞り込みは `from`、`to`、`key_id`、`alias`、`status`（`200`/`4xx`/`5xx`/`error`）、`q`、`limit`、`before_id` |
 | `GET /audit-logs?limit=&before_id=` | 監査ログ |

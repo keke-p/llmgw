@@ -110,7 +110,13 @@ func (h *Handler) Describe(ctx context.Context, a *store.Alias) Model {
 	if m == nil {
 		m = baseModel(a.Name)
 	}
-	applyOverrides(m, a.ModelInfo)
+	// The first target's settings include overrides inherited from an alias
+	// it was reached through (the resolved alias's own values win).
+	mi := a.ModelInfo
+	if len(a.Targets) > 0 {
+		mi = a.Targets[0].Settings(a).ModelInfo
+	}
+	applyOverrides(m, mi)
 	return m
 }
 
