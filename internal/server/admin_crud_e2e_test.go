@@ -228,7 +228,7 @@ func TestAdminUI(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Errorf("index: %d %s", resp.StatusCode, resp.Header)
 	}
-	for file, ct := range map[string]string{"app.js": "text/javascript", "app.css": "text/css"} {
+	for file, ct := range map[string]string{"app.js": "text/javascript", "app.css": "text/css", "favicon.svg": "image/svg+xml"} {
 		resp, _ := http.Get(h.gw.URL + "/admin/assets/" + file)
 		if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), ct) {
 			t.Errorf("%s: %d %s", file, resp.StatusCode, resp.Header.Get("Content-Type"))
