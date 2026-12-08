@@ -1112,6 +1112,67 @@ route('logs', async () => {
     result);
 });
 
+// -------------------------------------------------------------- endpoints
+
+// endpointGroups mirrors the public routes registered in internal/server and
+// internal/api/*. auth: true means a virtual key is required.
+const endpointGroups = [
+  { title: 'OpenAI 互換', base: '/v1', note: '/v1 を付けないパス（例 /chat/completions）でも受け付けます。', rows: [
+    ['POST', '/v1/chat/completions', 'チャット（stream 対応）', true],
+    ['POST', '/v1/completions', 'テキスト補完', true],
+    ['POST', '/v1/embeddings', '埋め込み', true],
+    ['GET', '/v1/models', 'キーで使えるエイリアスの一覧', true],
+    ['GET', '/v1/models/{model}', 'エイリアス1件', true]] },
+  { title: 'Ollama 互換', base: '', note: 'モデル管理系（/api/pull、/api/push、/api/create、/api/copy、/api/delete、/api/blobs/）は常に 403 です。', rows: [
+    ['POST', '/api/chat', 'チャット', true],
+    ['POST', '/api/generate', 'テキスト生成', true],
+    ['POST', '/api/embed', '埋め込み', true],
+    ['POST', '/api/embeddings', '埋め込み（旧形式）', true],
+    ['GET', '/api/tags', 'キーで使えるエイリアスの一覧', true],
+    ['POST', '/api/show', 'モデル情報', true],
+    ['GET', '/api/ps', 'ロード中のモデル', true],
+    ['GET', '/api/version', 'バージョン', false],
+    ['GET', '/', '「Ollama is running」を返す', false]] },
+  { title: 'Anthropic 互換', base: '', note: 'Claude Code などでは ANTHROPIC_BASE_URL にこのベース URL を指定します。', rows: [
+    ['POST', '/v1/messages', 'Messages API（stream 対応）', true],
+    ['POST', '/v1/messages/count_tokens', 'トークン数', true]] },
+  { title: 'LM Studio 互換', base: '', note: 'モデル一覧のみです（OpenCode の lmstudio プロバイダ向け）。', rows: [
+    ['GET', '/api/v1/models', 'キーで使えるエイリアスの一覧', true]] },
+  { title: 'その他', base: null, rows: [
+    ['GET', '/healthz', 'ヘルスチェック', false],
+    ['—', '/admin/', '管理画面', false],
+    ['—', '/admin/api/...', '管理 REST API（ログインセッションが必要）', false]] },
+];
+
+function copyable(text) {
+  return [h('code', { class: 'mono' }, text), h('button', { class: 'small', onclick: () => copy(text) }, 'コピー')];
+}
+
+route('endpoints', async () => {
+  const origin = location.origin;
+  const groups = endpointGroups.map((g) => h('div', { class: 'panel' },
+    h('h2', { class: 'mt0' }, g.title),
+    g.base !== null ? h('div', { class: 'row' }, h('span', { class: 'small muted' }, 'ベース URL:'), copyable(origin + g.base)) : null,
+    g.note ? h('p', { class: 'muted small' }, g.note) : null,
+    h('table', {}, h('thead', {}, h('tr', {}, ['メソッド', 'パス', '内容', '認証'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, g.rows.map(([m, path, desc, auth]) => h('tr', {},
+        h('td', {}, badge(m)),
+        h('td', { class: 'mono' }, path),
+        h('td', {}, desc),
+        h('td', {}, auth ? badge('キー必須', 'warn') : h('span', { class: 'muted small' }, '不要'))))))));
+  const curl = [`curl ${origin}/v1/chat/completions`, '-H "Authorization: Bearer $LLMGW_KEY"',
+    "-H 'Content-Type: application/json'",
+    `-d '{"model":"<エイリアス名>","messages":[{"role":"user","content":"hello"}]}'`].join(' \\\n  ');
+  return h('div', {},
+    h('h1', {}, 'エンドポイント'),
+    h('div', { class: 'panel' },
+      h('p', { class: 'mt0' }, 'キーは ', h('code', { class: 'mono' }, 'Authorization: Bearer <key>'), ' または ',
+        h('code', { class: 'mono' }, 'x-api-key: <key>'), ' ヘッダで送ります。model には', h('a', { href: '#/aliases' }, 'エイリアス'), '名を指定します。'),
+      h('p', { class: 'muted small' }, 'URL はこの管理画面を開いているアドレスから作っています。リバースプロキシ経由などで利用者側のアドレスが異なる場合は読み替えてください。'),
+      h('pre', {}, curl), h('div', { class: 'mt6' }, h('button', { class: 'small', onclick: () => copy(curl) }, 'curl をコピー'))),
+    groups);
+});
+
 // --------------------------------------------------------------- settings
 
 const settingDefs = [
