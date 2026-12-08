@@ -928,8 +928,9 @@ route('playground', async (aliasParam) => {
     pgState.messages.push(reply);
     drawHistory();
     const bubble = chat.lastChild;
-    const update = () => { bubble.replaceChildren(h('div', { class: 'role' }, 'assistant'),
-      reply.thinking ? h('div', { class: 'thinking' }, reply.thinking) : null, reply.content || '…'); };
+    // replaceChildren stringifies null into a "null" text node, so drop it.
+    const update = () => { bubble.replaceChildren(...[h('div', { class: 'role' }, 'assistant'),
+      reply.thinking ? h('div', { class: 'thinking' }, reply.thinking) : null, reply.content || '…'].filter((n) => n != null)); };
     const headers = { 'Content-Type': 'application/json' };
     let url;
     if (authMode.value === 'as') {
