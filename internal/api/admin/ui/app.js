@@ -853,9 +853,25 @@ route('playground', async (aliasParam) => {
   const sendBtn = h('button', { class: 'primary' }, '送信');
   const stopBtn = h('button', { disabled: true }, '停止');
 
+  // Some models (e.g. Gemma) put their reasoning inline as <thought>…</thought>
+  // instead of a separate reasoning field. Pull it out for display only, so
+  // every model's thinking renders the same way; the stored content is untouched.
+  // An unclosed tag (mid-stream) counts as thinking up to the end.
+  const splitThink = (m) => {
+    let thinking = m.thinking || '';
+    const text = (m.content || '').replace(/<(think|thought|thinking)>([\s\S]*?)(?:<\/\1>|$)/g, (_, _t, body) => {
+      thinking += (thinking ? '\n' : '') + body.trim();
+      return '';
+    });
+    return { thinking, text: text.replace(/^\s+/, '') };
+  };
+  const msgNodes = (m, placeholder) => {
+    const { thinking, text } = m.role === 'assistant' ? splitThink(m) : { thinking: m.thinking, text: m.content };
+    return [h('div', { class: 'role' }, m.role), thinking ? h('div', { class: 'thinking' }, thinking) : null,
+      text || (thinking ? '' : placeholder || '')].filter((n) => n != null);
+  };
   const drawHistory = () => {
-    chat.replaceChildren(...pgState.messages.map((m) => h('div', { class: 'msg ' + m.role }, h('div', { class: 'role' }, m.role),
-      m.thinking ? h('div', { class: 'thinking' }, m.thinking) : null, m.content)));
+    chat.replaceChildren(...pgState.messages.map((m) => h('div', { class: 'msg ' + m.role }, msgNodes(m))));
     if (!pgState.messages.length) chat.append(h('p', { class: 'muted' }, 'メッセージを送信するとここに表示されます。'));
   };
   drawHistory();
@@ -932,9 +948,8 @@ route('playground', async (aliasParam) => {
     pgState.messages.push(reply);
     drawHistory();
     const bubble = chat.lastChild;
-    // replaceChildren stringifies null into a "null" text node, so drop it.
-    const update = () => { bubble.replaceChildren(...[h('div', { class: 'role' }, 'assistant'),
-      reply.thinking ? h('div', { class: 'thinking' }, reply.thinking) : null, reply.content || '…'].filter((n) => n != null)); };
+    // msgNodes drops nulls: replaceChildren would stringify them into "null".
+    const update = () => bubble.replaceChildren(...msgNodes(reply, '…'));
     const headers = { 'Content-Type': 'application/json' };
     let url;
     if (authMode.value === 'as') {
