@@ -147,7 +147,7 @@ async function render() {
 
 function showLogin() {
   document.getElementById('nav').hidden = true;
-  const user = h('input', { value: 'admin', autocomplete: 'username' });
+  const user = h('input', { autocomplete: 'username' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password' });
   const err = h('p', { class: 'err-text small' });
   const form = h('form', { class: 'panel login', onsubmit: async (e) => {
@@ -159,7 +159,7 @@ function showLogin() {
   } }, h('h1', {}, 'llmgw'), field('ユーザー名', user), field('パスワード', pass), err,
   h('button', { class: 'primary', type: 'submit' }, 'ログイン'));
   document.getElementById('main').replaceChildren(form);
-  pass.focus();
+  user.focus();
 }
 
 function setSession(s) {
@@ -1162,6 +1162,62 @@ route('settings', async () => {
     h('p', { class: 'muted small' }, '稼働中のまま、データベース全体（設定・キー・ログ）の一貫したコピーをダウンロードします。CLI では llmgw backup <path>。'),
     h('a', { class: 'btn', href: '/admin/api/backup' }, 'バックアップをダウンロード'));
   return h('div', {}, h('h1', {}, '設定', h('span', { class: 'spacer' }), save), sections, backup, pw);
+});
+
+// ----------------------------------------------------------------- admins
+
+async function addAdmin() {
+  const user = h('input', { autocomplete: 'off' });
+  const pw = h('input', { type: 'password', autocomplete: 'new-password' });
+  const pw2 = h('input', { type: 'password', autocomplete: 'new-password' });
+  const ok = await modal('管理者を追加', h('div', {},
+    field('ユーザー名', user, '空白を含まない64文字以内'), field('パスワード（12文字以上）', pw), field('パスワード（確認）', pw2)), [
+    { label: 'キャンセル', value: false },
+    { label: '追加', class: 'primary', action: () => guard(async () => {
+      if (pw.value !== pw2.value) throw new Error('確認用パスワードが一致しません');
+      await api('POST', '/admins', { username: user.value.trim(), password: pw.value });
+      return true;
+    }) }]);
+  if (ok) { toast('管理者を追加しました'); render(); }
+}
+
+async function resetAdminPassword(u) {
+  const pw = h('input', { type: 'password', autocomplete: 'new-password' });
+  const pw2 = h('input', { type: 'password', autocomplete: 'new-password' });
+  const ok = await modal(`「${u.username}」のパスワードを再設定`, h('div', {},
+    h('p', { class: 'muted small' }, 'この管理者のログイン中のセッションはすべて無効になります。'),
+    field('新しいパスワード（12文字以上）', pw), field('新しいパスワード（確認）', pw2)), [
+    { label: 'キャンセル', value: false },
+    { label: '再設定', class: 'primary', action: () => guard(async () => {
+      if (pw.value !== pw2.value) throw new Error('確認用パスワードが一致しません');
+      await api('POST', `/admins/${u.id}/password`, { new_password: pw.value });
+      return true;
+    }) }]);
+  if (ok) toast('パスワードを再設定しました');
+}
+
+route('admins', async () => {
+  const res = await api('GET', '/admins');
+  const only = res.data.length <= 1;
+  const rows = res.data.map((u) => {
+    const self = state.mode === 'session' && u.username === state.user;
+    return h('tr', {},
+      h('td', {}, h('strong', {}, u.username), self ? [' ', badge('自分', 'ok')] : null),
+      h('td', { class: 'small' }, fmtTime(u.created_at)),
+      h('td', { class: 'small' }, fmtTime(u.updated_at)),
+      h('td', { class: 'actions' },
+        self ? h('a', { href: '#/settings', class: 'small' }, 'パスワード変更は設定から') : [
+          h('button', { class: 'small', onclick: () => resetAdminPassword(u) }, 'パスワード再設定'), ' ',
+          h('button', { class: 'small danger', disabled: only, title: only ? '最後の管理者は削除できません' : null, onclick: async () => {
+            if (await confirmDialog(`管理者「${u.username}」を削除します。元に戻せません。`, '削除')) {
+              await guard(() => api('DELETE', `/admins/${u.id}`)); render();
+            } } }, '削除')]));
+  });
+  return h('div', {},
+    h('h1', {}, '管理者', h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: addAdmin }, '+ 管理者を追加')),
+    h('p', { class: 'muted small' }, '管理者はすべて同じ権限を持ちます。自分自身と最後の1人は削除できません。'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['ユーザー名', '作成', '更新', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows)));
 });
 
 // ------------------------------------------------------------------ audit

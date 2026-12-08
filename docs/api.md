@@ -49,7 +49,7 @@
 
 ```sh
 B=http://localhost:4000
-CSRF=$(curl -s -c cj.txt $B/admin/api/login -H 'Content-Type: application/json' -d '{"password":"..."}' | jq -r .csrf_token)
+CSRF=$(curl -s -c cj.txt $B/admin/api/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"..."}' | jq -r .csrf_token)
 H=(-b cj.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json')
 curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":["qwen3"]}'
 ```
@@ -58,6 +58,9 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 |---|---|
 | `POST /login`、`POST /logout`、`GET /session` | セッション。ログインの失敗は同じ IP から15分に5回まで |
 | `POST /password` | パスワード変更（12文字以上）。他のセッションは無効になる |
+| `GET /admins`、`POST /admins` `{username, password}` | 管理者の一覧と追加。ユーザー名は空白を含まない64文字以内、パスワードは12文字以上。同名は 409 |
+| `DELETE /admins/{id}` | 管理者の削除（初期管理者 `admin` も削除できる）。自分自身は 400、最後の1人は 409 |
+| `POST /admins/{id}/password` `{new_password}` | 他の管理者のパスワード再設定。その管理者のセッションはすべて無効になる。自分のパスワードは `POST /password` で変更する |
 | `GET/POST /keys`、`GET/PATCH/DELETE /keys/{id}` | キー。平文は作成時の応答でだけ返す。編集できる項目：`name`、`allowed_aliases`、`expires_at`、`log_mode`、`max_concurrency`、`rpm_limit`、`nonstream_keepalive`、`status` |
 | `POST /keys/{id}/rotate` `{grace_minutes}` | 再発行（猶予0〜10080分） |
 | `POST /keys/{id}/disable`、`/enable` | 無効化と有効化 |

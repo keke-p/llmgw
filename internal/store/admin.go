@@ -22,15 +22,62 @@ func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// CreateAdmin inserts an admin.
+// CreateAdmin inserts an admin. A duplicate username returns ErrConflict.
 func (s *Store) CreateAdmin(ctx context.Context, username, passwordHash string) (int64, error) {
 	now := time.Now().UnixMilli()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO admins(username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)`,
 		username, passwordHash, now, now)
 	if err != nil {
-		return 0, err
+		return 0, classify(err)
 	}
 	return res.LastInsertId()
+}
+
+// AdminInfo is an admin account without its password hash.
+type AdminInfo struct {
+	ID        int64     `json:"id"`
+	Username  string    `json:"username"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ListAdmins returns all admin accounts ordered by id.
+func (s *Store) ListAdmins(ctx context.Context) ([]AdminInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, username, created_at, updated_at FROM admins ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminInfo{}
+	for rows.Next() {
+		var a AdminInfo
+		var created, updated int64
+		if err := rows.Scan(&a.ID, &a.Username, &created, &updated); err != nil {
+			return nil, err
+		}
+		a.CreatedAt, a.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ErrLastAdmin is returned when deleting the only remaining admin.
+var ErrLastAdmin = errors.New("last admin")
+
+// DeleteAdmin removes an admin and its sessions. The last remaining admin
+// cannot be deleted (ErrLastAdmin).
+func (s *Store) DeleteAdmin(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM admins WHERE id = ? AND (SELECT COUNT(*) FROM admins) > 1`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	if _, err := s.GetAdmin(ctx, id); err != nil {
+		return err // ErrNotFound
+	}
+	return ErrLastAdmin
 }
 
 // GetAdminByUsername loads an admin by name.

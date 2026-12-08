@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"llmgw/internal/api/admin"
 	"llmgw/internal/config"
 	"llmgw/internal/db"
+	"llmgw/internal/store"
 )
 
 const adminPassword = "admin-password-123"
@@ -344,4 +347,92 @@ func TestTrustHeader(t *testing.T) {
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestAdminAccounts(t *testing.T) {
+	h, a := newAdminHarness(t, nil)
+	a.login(adminPassword)
+
+	resp, out := a.do("GET", "/admin/api/admins", "")
+	if resp.StatusCode != 200 || len(out["data"].([]any)) != 1 {
+		t.Fatalf("list: %d %v", resp.StatusCode, out)
+	}
+	defaultID := int64(out["data"].([]any)[0].(map[string]any)["id"].(float64))
+
+	// Validation and duplicates.
+	if resp, _ := a.do("POST", "/admin/api/admins", `{"username":"bad name","password":"long-enough-pass"}`); resp.StatusCode != 400 {
+		t.Errorf("space in username: %d", resp.StatusCode)
+	}
+	if resp, _ := a.do("POST", "/admin/api/admins", `{"username":"bob","password":"short"}`); resp.StatusCode != 400 {
+		t.Errorf("short password: %d", resp.StatusCode)
+	}
+	if resp, _ := a.do("POST", "/admin/api/admins", `{"username":"admin","password":"long-enough-pass"}`); resp.StatusCode != 409 {
+		t.Errorf("duplicate: %d", resp.StatusCode)
+	}
+	resp, out = a.do("POST", "/admin/api/admins", `{"username":"bob","password":"bob-password-123"}`)
+	if resp.StatusCode != 201 || out["username"] != "bob" {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	bobID := int64(out["id"].(float64))
+
+	// An admin cannot delete themselves.
+	if resp, _ := a.do("DELETE", "/admin/api/admins/"+itoa(defaultID), ""); resp.StatusCode != 400 {
+		t.Errorf("self delete: %d", resp.StatusCode)
+	}
+
+	// bob logs in, resets the default admin's password and deletes it.
+	jar, _ := cookiejar.New(nil)
+	b := &adminClient{t: t, base: a.base, c: &http.Client{Jar: jar}}
+	resp, out = b.do("POST", "/admin/api/login", `{"username":"bob","password":"bob-password-123"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("bob login: %d %v", resp.StatusCode, out)
+	}
+	b.csrf, _ = out["csrf_token"].(string)
+	if resp, _ := b.do("POST", "/admin/api/admins/"+itoa(bobID)+"/password", `{"new_password":"another-pass-123"}`); resp.StatusCode != 400 {
+		t.Errorf("self reset via admin route: %d", resp.StatusCode)
+	}
+	if resp, _ := b.do("POST", "/admin/api/admins/"+itoa(defaultID)+"/password", `{"new_password":"reset-password-123"}`); resp.StatusCode != 204 {
+		t.Errorf("reset other: %d", resp.StatusCode)
+	}
+	// The reset revoked admin's session.
+	if resp, _ := a.do("GET", "/admin/api/session", ""); resp.StatusCode != 401 {
+		t.Errorf("admin session after reset: %d", resp.StatusCode)
+	}
+	if resp, _ := b.do("DELETE", "/admin/api/admins/"+itoa(defaultID), ""); resp.StatusCode != 204 {
+		t.Fatalf("delete default admin: %d", resp.StatusCode)
+	}
+	if resp, _ := b.do("DELETE", "/admin/api/admins/999", ""); resp.StatusCode != 404 {
+		t.Errorf("delete missing: %d", resp.StatusCode)
+	}
+	if resp := a.login("reset-password-123"); resp.StatusCode != 401 {
+		t.Errorf("deleted admin can log in: %d", resp.StatusCode)
+	}
+
+	// bob is now the only admin and cannot be deleted.
+	if n, err := h.srv.Store().CountAdmins(context.Background()); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v", n, err)
+	}
+	if err := h.srv.Store().DeleteAdmin(context.Background(), bobID); !errors.Is(err, store.ErrLastAdmin) {
+		t.Errorf("delete last admin: %v", err)
+	}
+
+	// Startup does not recreate "admin" while another admin exists.
+	if err := admin.EnsureAdmin(context.Background(), h.srv.Store(), adminPassword, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	_, out = b.do("GET", "/admin/api/admins", "")
+	if l := out["data"].([]any); len(l) != 1 || l[0].(map[string]any)["username"] != "bob" {
+		t.Errorf("admins after restart: %v", l)
+	}
+
+	_, al := b.do("GET", "/admin/api/audit-logs", "")
+	var actions []string
+	for _, e := range al["data"].([]any) {
+		actions = append(actions, e.(map[string]any)["action"].(string))
+	}
+	for _, want := range []string{"admin.create", "admin.delete", "admin.password_reset"} {
+		if !slices.Contains(actions, want) {
+			t.Errorf("audit missing %s: %v", want, actions)
+		}
+	}
 }

@@ -51,7 +51,7 @@ export LLMGW_COOKIE_SECURE=false               # http://localhost で管理画�
 
 ### 初期設定（管理画面）
 
-1. `http://localhost:4000/admin/` を開き、`admin` でログインします。
+1. `http://localhost:4000/admin/` を開き、`admin` でログインします。管理者は「管理者」画面から追加でき、別の管理者でログインすれば `admin` は削除できます。
 2. **プロバイダ**を追加します（例：種別 `ollama`、`http://localhost:11434`）。追加すると疎通確認が行われ、上流のモデル一覧が取得されます。
 3. **エイリアス**を追加します（公開モデル名 → プロバイダ＋上流モデル名）。
 4. **キー**を発行します。平文のキーは発行したときに一度だけ表示されます。
@@ -298,7 +298,10 @@ docker compose exec llmgw llmgw backup /data/backup.db
 llmgw reset-admin-password                        # 生成したパスワードを表示する
 llmgw reset-admin-password -password '12文字以上'
 docker compose exec llmgw llmgw reset-admin-password
+llmgw reset-admin-password -username alice        # admin 以外の管理者
 ```
+
+指定したユーザー名の管理者がいなければ新しく作成します（`admin` を削除したあとでも復旧できます）。
 
 稼働中でも実行できます。そのアカウントの既存セッションは無効になります。
 
