@@ -144,6 +144,7 @@ OpenCode は、プロバイダーキーが `litellm` か `lmstudio` のとき、
 プロバイダーキーを `litellm` にすると、OpenCode は LiteLLM 形式の `GET /v1/model/info` から、コンテキスト長・ツール呼び出し・画像入力・PDF 入力を取得します。
 
 ```json
+"experimental": { "litellm": true },
 "provider": {
   "litellm": {
     "options": { "baseURL": "https://llm.example.com/v1", "apiKey": "sk-gw-..." }
@@ -151,6 +152,7 @@ OpenCode は、プロバイダーキーが `litellm` か `lmstudio` のとき、
 }
 ```
 
+- OpenCode 2.5 時点では、LiteLLM からのモデル取得は実験的な機能で、リリース版では既定でオフです。`experimental.litellm: true`（または環境変数 `OPENCODE_FLAGS=litellm`）がないと、モデルが1つも表示されません。フラグは OpenCode のバックグラウンドサービスの起動時にだけ読まれるので、設定を変えたら `opencode service restart` で再起動してください（デスクトップ版はアプリを完全に終了してから起動し直す）。
 - OpenCode は `baseURL` の末尾の `/v1` を除き、`/v1/model/info` を付けて取得します。
 - 値の判定は下の `lmstudio` と同じです。PDF 入力は上流から判定できないため、管理画面のエイリアス編集の「モデル情報」で「PDF入力」を「あり」にしたエイリアスだけが対応として返ります。クラウドの OpenAI 互換 API（SubQ など）を指すエイリアスでは、あわせて「画像入力（vision）」も「あり」にしてください。
 - OpenCode 上のプロバイダ表示名は「LiteLLM」になります。
