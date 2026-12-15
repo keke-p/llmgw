@@ -63,24 +63,27 @@ type Alias struct {
 	MaxDuration           *time.Duration
 	FallbackOnTTFTTimeout *bool
 	Params                json.RawMessage
-	ModelInfo             ModelInfo // manual metadata overrides for /api/v1/models
+	ModelInfo             ModelInfo // manual metadata overrides for the client model lists
 	CreatedAt             time.Time
 	// Targets are ordered by priority. Only targets whose provider is enabled
 	// are included by ResolveAlias.
 	Targets []Target
 }
 
-// ModelInfo overrides the model metadata that llmgw reports in the LM Studio
-// compatible model list. A nil field means "detect from the upstream".
+// ModelInfo overrides the model metadata that llmgw reports in the model
+// lists for clients (LM Studio compatible /api/v1/models, LiteLLM compatible
+// /v1/model/info). A nil field means "detect from the upstream".
 type ModelInfo struct {
 	ContextLength *int  `json:"context_length,omitempty"`
 	Tools         *bool `json:"tools,omitempty"`
 	Vision        *bool `json:"vision,omitempty"`
+	// PDF is PDF file input. No upstream reports it, so nil means false.
+	PDF *bool `json:"pdf,omitempty"`
 }
 
 // IsZero reports whether no override is set.
 func (m ModelInfo) IsZero() bool {
-	return m.ContextLength == nil && m.Tools == nil && m.Vision == nil
+	return m.ContextLength == nil && m.Tools == nil && m.Vision == nil && m.PDF == nil
 }
 
 func (m ModelInfo) encode() string {
@@ -261,6 +264,9 @@ func MergeAlias(outer, inner *Alias) *Alias {
 	}
 	if outer.ModelInfo.Vision != nil {
 		m.ModelInfo.Vision = outer.ModelInfo.Vision
+	}
+	if outer.ModelInfo.PDF != nil {
+		m.ModelInfo.PDF = outer.ModelInfo.PDF
 	}
 	return &m
 }

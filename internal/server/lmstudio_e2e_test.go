@@ -256,3 +256,84 @@ func TestLMStudioModelsFromLMStudio(t *testing.T) {
 		t.Errorf("tools override: %v", c["capabilities"])
 	}
 }
+
+// GET /v1/model/info answers in LiteLLM's format (what OpenCode's "litellm"
+// provider reads), with the same detection as /api/v1/models plus PDF input
+// from the alias overrides.
+func TestLiteLLMModelInfo(t *testing.T) {
+	h := newHarness(t)
+	for _, key := range []string{"", "sk-gw-bogus"} {
+		if resp, b := h.get("/v1/model/info", key); resp.StatusCode != 401 || !strings.Contains(b, `"error"`) {
+			t.Errorf("key %q: %d %s", key, resp.StatusCode, b)
+		}
+	}
+	ol := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/show":
+			var q struct{ Model string }
+			json.NewDecoder(r.Body).Decode(&q)
+			if q.Model == "nomic-embed-text" {
+				w.Write([]byte(`{"capabilities":["embedding"]}`))
+				return
+			}
+			w.Write([]byte(`{"parameters":"num_ctx 32768","capabilities":["completion","tools","vision"],
+				"model_info":{"general.architecture":"gemma3","gemma3.context_length":131072}}`))
+		case "/api/ps":
+			w.Write([]byte(`{"models":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ol.Close()
+	// An OpenAI-compatible cloud API without LM Studio's /api/v1/models.
+	cloud := httptest.NewServer(http.NotFoundHandler())
+	defer cloud.Close()
+	olID := h.provider("ol", "ollama", ol.URL)
+	h.alias("gemma", tgt{olID, "gemma3:12b"})
+	h.alias("embed", tgt{olID, "nomic-embed-text"})
+	h.alias("savant", tgt{h.provider("subq", "openai_compatible", cloud.URL+"/v1"), "subq-savant-1.4"})
+	h.alias("plain", tgt{h.provider("vllm", "openai_compatible", cloud.URL+"/v1"), "m"})
+	h.exec(`UPDATE aliases SET model_info_json = '{"context_length":4194304,"vision":true,"pdf":true}' WHERE name = 'savant'`)
+
+	resp, b := h.get("/v1/model/info", h.key)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%d %s", resp.StatusCode, b)
+	}
+	var res struct {
+		Data []struct {
+			ModelName string         `json:"model_name"`
+			ModelInfo map[string]any `json:"model_info"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(b), &res); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	got := map[string]map[string]any{}
+	for _, d := range res.Data {
+		got[d.ModelName] = d.ModelInfo
+	}
+	if len(got) != 4 {
+		t.Fatalf("data: %s", b)
+	}
+	want := map[string]map[string]any{
+		"gemma": {"mode": "chat", "max_input_tokens": 32768.0, "supports_function_calling": true,
+			"supports_vision": true, "supports_pdf_input": false},
+		"embed": {"mode": "embedding"},
+		"savant": {"mode": "chat", "max_input_tokens": 4194304.0, "supports_function_calling": true,
+			"supports_vision": true, "supports_pdf_input": true},
+		"plain": {"mode": "chat", "max_input_tokens": nil, "supports_function_calling": true,
+			"supports_vision": false, "supports_pdf_input": false},
+	}
+	for name, fields := range want {
+		for k, v := range fields {
+			if got[name][k] != v {
+				t.Errorf("%s.%s = %v, want %v", name, k, got[name][k], v)
+			}
+		}
+	}
+
+	limited := h.newKey(&store.VirtualKey{Name: "limited", AllowedAliases: []string{"savant"}})
+	if _, b := h.get("/v1/model/info", limited); strings.Count(b, `"model_name"`) != 1 || !strings.Contains(b, `"savant"`) {
+		t.Errorf("limited key: %s", b)
+	}
+}

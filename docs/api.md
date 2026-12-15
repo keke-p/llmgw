@@ -46,6 +46,19 @@
 - ターゲットの先頭が Ollama なら `/api/show` と `/api/ps` から、LM Studio なら上流の `/api/v1/models` の該当エントリから値を作ります（LM Studio のエントリは `key` だけ書き換えてほぼそのまま返します）。上流の情報は数十秒〜5分キャッシュします。
 - エイリアスの `model_info` で上書きできます（下記）。
 
+### LiteLLM互換のモデル情報（`GET /v1/model/info`）
+
+キーで使える有効なエイリアスと対応機能を、LiteLLM の `/v1/model/info` と同じ形で返します。一覧の取得専用です（OpenCode の `litellm` プロバイダ向け）。キーがない・無効なら 401（OpenAI 形式のエラー）を返します。
+
+```json
+{"data": [{"model_name": "subq-savant-1.4", "model_info": {"mode": "chat",
+  "max_input_tokens": 4194304, "max_output_tokens": null, "supports_function_calling": true,
+  "supports_vision": true, "supports_pdf_input": true}}]}
+```
+
+- 値は `/api/v1/models` と同じ判定で作ります。`mode` は埋め込み専用モデルなら `embedding`、それ以外は `chat` です。`max_input_tokens` は判定できなければ `null` です。
+- `supports_pdf_input` は上流から判定できないため、エイリアスの `model_info.pdf` が `true` のときだけ `true` になります。
+
 ## 管理API（`/admin/api`）
 
 ログインすると、HttpOnly の Cookie（`llmgw_session`、SameSite=Strict、Path=/admin）と CSRF トークンが返ります。GET 以外のリクエストには `X-CSRF-Token` ヘッダが必要です。別サイトからのリクエスト（Origin や Sec-Fetch-Site で判定）は拒否します。
@@ -76,7 +89,7 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 | `POST /providers/{id}/ollama/copy` `{source, destination}` | モデルをコピーする（204） |
 | `DELETE /providers/{id}/ollama/models?model=` | モデルを削除する（204。存在しなければ 404） |
 | `POST /providers/{id}/ollama/unload` `{model}` | モデルをメモリから降ろす（`keep_alive: 0`。204） |
-| `GET/POST /aliases`、`GET/PATCH/DELETE /aliases/{id}` | エイリアス。`targets` は配列の順が優先順で、要素は `{provider_id, upstream_model}` か、別のエイリアスを指す `{alias_id}`／`{alias: "名前"}`（応答の `type` は `provider`／`alias`）。自分自身や循環する参照は 400、他のエイリアスから参照されているエイリアスの削除は 409。`effective` はエイリアス参照を展開した後の試行順で、経由したエイリアスを `via_alias` に入れる。`effective` に実効タイムアウトと継承元が入る。`model_info`（`{"context_length": 正の整数, "tools": bool, "vision": bool}`、各キーは `null` か省略で自動判定）は `/api/v1/models` で返す値の上書き |
+| `GET/POST /aliases`、`GET/PATCH/DELETE /aliases/{id}` | エイリアス。`targets` は配列の順が優先順で、要素は `{provider_id, upstream_model}` か、別のエイリアスを指す `{alias_id}`／`{alias: "名前"}`（応答の `type` は `provider`／`alias`）。自分自身や循環する参照は 400、他のエイリアスから参照されているエイリアスの削除は 409。`effective` はエイリアス参照を展開した後の試行順で、経由したエイリアスを `via_alias` に入れる。`effective` に実効タイムアウトと継承元が入る。`model_info`（`{"context_length": 正の整数, "tools": bool, "vision": bool, "pdf": bool}`、各キーは `null` か省略で自動判定。`pdf` の自動判定は常に `false`）は `/api/v1/models`・`/v1/model/info` で返す値の上書き |
 | `GET/PATCH /settings` | 設定。時間は ms で指定する |
 | `GET /logs`、`GET /logs/{id}`、`GET /logs/export` | ログ。絞り込みは `from`、`to`、`key_id`、`alias`、`status`（`200`/`4xx`/`5xx`/`error`）、`q`、`limit`、`before_id` |
 | `GET /audit-logs?limit=&before_id=` | 監査ログ |

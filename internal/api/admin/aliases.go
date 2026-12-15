@@ -144,7 +144,7 @@ var aliasFields = map[string]bool{
 }
 
 // ValidateModelInfo checks the alias model metadata overrides:
-// {"context_length": positive integer | null, "tools": bool | null, "vision": bool | null}.
+// {"context_length": positive integer | null, "tools" / "vision" / "pdf": bool | null}.
 // A null or missing key means "detect from the upstream".
 func ValidateModelInfo(raw json.RawMessage) (store.ModelInfo, error) {
 	var mi store.ModelInfo
@@ -166,18 +166,21 @@ func ValidateModelInfo(raw json.RawMessage) (store.ModelInfo, error) {
 				return mi, errors.New("model_info.context_length must be a positive integer or null")
 			}
 			mi.ContextLength = &n
-		case "tools", "vision":
+		case "tools", "vision", "pdf":
 			var b bool
 			if err := json.Unmarshal(v, &b); err != nil {
 				return mi, errors.New("model_info." + k + " must be a boolean or null")
 			}
-			if k == "tools" {
+			switch k {
+			case "tools":
 				mi.Tools = &b
-			} else {
+			case "vision":
 				mi.Vision = &b
+			default:
+				mi.PDF = &b
 			}
 		default:
-			return mi, errors.New("unknown model_info key " + strconv.Quote(k) + " (use context_length, tools, vision)")
+			return mi, errors.New("unknown model_info key " + strconv.Quote(k) + " (use context_length, tools, vision, pdf)")
 		}
 	}
 	return mi, nil

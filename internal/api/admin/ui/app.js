@@ -794,6 +794,8 @@ async function editAlias(a, providers, allAliases = []) {
     h('option', { value: x, selected: String(v ?? '') === x ? 'selected' : null }, l)));
   const miTools = triSelect(mi.tools);
   const miVision = triSelect(mi.vision);
+  const miPdf = h('select', {}, [['', '自動（なし）'], ['true', 'あり'], ['false', 'なし']].map(([x, l]) =>
+    h('option', { value: x, selected: String(mi.pdf ?? '') === x ? 'selected' : null }, l)));
   const triValue = (sel) => (sel.value === '' ? null : sel.value === 'true');
   const body = h('div', {}, datalists,
     h('div', { class: 'grid2' }, field('公開モデル名', name, 'コロン可（name:tag）。Ollama クライアントからは :latest 省略可'), field('説明', desc)),
@@ -808,11 +810,12 @@ async function editAlias(a, providers, allAliases = []) {
       field('defaults（未指定時のみ適用・JSON）', defaults, '例: {"temperature": 0.7}'),
       field('overrides（常に強制・JSON）', overrides, '例: {"num_ctx": 32768, "keep_alive": "30m", "max_tokens": 4096}')),
     h('div', { class: 'grid2' }, field('システムプロンプト', spMode), field('システムプロンプト本文', spText)),
-    h('h2', {}, 'モデル情報（LM Studio互換の /api/v1/models で返す値の上書き）'),
+    h('h2', {}, 'モデル情報（LM Studio互換の /api/v1/models・LiteLLM互換の /v1/model/info で返す値の上書き）'),
     h('div', { class: 'grid2' },
       field('コンテキスト長（トークン）', miCtx, '空欄なら自動（Ollama: エイリアス／Modelfile の num_ctx → 実行中の値 → 学習時の最大長）'),
       field('ツール呼び出し', miTools, '自動: Ollama は capabilities、LM Studio は trained_for_tool_use から判定'),
-      field('画像入力（vision）', miVision)));
+      field('画像入力（vision）', miVision),
+      field('PDF入力', miPdf, '上流から判定できないため、自動は「なし」。LiteLLM互換の /v1/model/info でのみ返す')));
   const payload = () => {
     const p = {};
     const d = defaults.getValue(); if (d !== undefined) p.defaults = d;
@@ -824,7 +827,7 @@ async function editAlias(a, providers, allAliases = []) {
       max_duration_ms: secToMs(to.max_duration_ms.value),
       fallback_on_ttft_timeout: fb.value === '' ? null : fb.value === 'true', params: p,
       model_info: { context_length: miCtx.value.trim() === '' ? null : parseInt(miCtx.value, 10),
-        tools: triValue(miTools), vision: triValue(miVision) } };
+        tools: triValue(miTools), vision: triValue(miVision), pdf: triValue(miPdf) } };
   };
   const res = await modal(isNew ? 'エイリアスを追加' : `エイリアスを編集: ${a.name}`, body, [
     { label: 'キャンセル' },
@@ -1155,6 +1158,8 @@ const endpointGroups = [
     ['POST', '/v1/messages/count_tokens', 'トークン数', true]] },
   { title: 'LM Studio 互換', base: '', note: 'モデル一覧のみです（OpenCode の lmstudio プロバイダ向け）。', rows: [
     ['GET', '/api/v1/models', 'キーで使えるエイリアスの一覧', true]] },
+  { title: 'LiteLLM 互換', base: '', note: 'モデル情報のみです（OpenCode の litellm プロバイダ向け。PDF 入力も伝えられます）。', rows: [
+    ['GET', '/v1/model/info', 'キーで使えるエイリアスと対応機能の一覧', true]] },
   { title: 'その他', base: null, rows: [
     ['GET', '/healthz', 'ヘルスチェック', false],
     ['—', '/admin/', '管理画面', false],

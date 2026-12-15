@@ -1,8 +1,9 @@
-// Package lmstudio serves an LM Studio compatible model list
-// (GET /api/v1/models), so clients that discover models the LM Studio way
-// (e.g. OpenCode with provider key "lmstudio") list llmgw's aliases with their
-// context length and capabilities. Inference itself stays on the OpenAI
-// compatible API.
+// Package lmstudio serves model lists with capabilities for client model
+// discovery: an LM Studio compatible one (GET /api/v1/models, e.g. OpenCode
+// with provider key "lmstudio") and a LiteLLM compatible one
+// (GET /v1/model/info, e.g. OpenCode with provider key "litellm", which also
+// reads PDF support). Both list llmgw's aliases with their context length and
+// capabilities. Inference itself stays on the OpenAI compatible API.
 package lmstudio
 
 import (
@@ -36,7 +37,7 @@ const (
 	failTTL     = 30 * time.Second // retry interval after an upstream failure
 )
 
-// Handler serves GET /api/v1/models.
+// Handler serves GET /api/v1/models and GET /v1/model/info.
 type Handler struct {
 	Engine *gateway.Engine
 	Auth   Authenticator
@@ -49,6 +50,7 @@ type Handler struct {
 // Register adds the route to mux.
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/models", h.models)
+	mux.HandleFunc("GET /v1/model/info", h.modelInfo)
 }
 
 // Model is one entry of the list. Field types follow LM Studio's REST API;
@@ -57,17 +59,38 @@ func (h *Handler) Register(mux *http.ServeMux) {
 type Model map[string]any
 
 func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
+	entries, ok := h.describeAll(w, r)
+	if !ok {
+		return
+	}
+	out := make([]Model, len(entries))
+	for i, e := range entries {
+		out[i] = e.Model
+	}
+	writeJSON(w, map[string]any{"models": out})
+}
+
+// described is an alias with its LM Studio entry and effective overrides.
+type described struct {
+	Alias *store.Alias
+	Model Model
+	Info  store.ModelInfo
+}
+
+// describeAll authenticates the request and describes every usable alias the
+// key may access. On failure the error response has been written.
+func (h *Handler) describeAll(w http.ResponseWriter, r *http.Request) ([]described, bool) {
 	p, ge := h.Auth(r)
 	if ge != nil {
 		openai.WriteError(w, ge)
-		return
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), listTimeout)
 	defer cancel()
 	list, err := h.Engine.Store.ListAliases(ctx, true)
 	if err != nil {
 		openai.WriteError(w, gwerr.New(http.StatusInternalServerError, gwerr.API, "internal error"))
-		return
+		return nil, false
 	}
 	var aliases []*store.Alias
 	for _, a := range list {
@@ -80,19 +103,33 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 		}
 		aliases = append(aliases, full)
 	}
-	out := make([]Model, len(aliases))
+	out := make([]described, len(aliases))
 	var wg sync.WaitGroup
 	for i, a := range aliases {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = h.Describe(ctx, a)
+			out[i] = described{Alias: a, Model: h.Describe(ctx, a), Info: effectiveInfo(a)}
 		}()
 	}
 	wg.Wait()
+	return out, true
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	b, _ := json.Marshal(map[string]any{"models": out})
+	b, _ := json.Marshal(v)
 	_, _ = w.Write(b)
+}
+
+// effectiveInfo returns the alias's model info overrides. The first target's
+// settings include overrides inherited from an alias it was reached through
+// (the resolved alias's own values win).
+func effectiveInfo(a *store.Alias) store.ModelInfo {
+	if len(a.Targets) > 0 {
+		return a.Targets[0].Settings(a).ModelInfo
+	}
+	return a.ModelInfo
 }
 
 // Describe builds the list entry for an alias from its first target.
@@ -110,13 +147,7 @@ func (h *Handler) Describe(ctx context.Context, a *store.Alias) Model {
 	if m == nil {
 		m = baseModel(a.Name)
 	}
-	// The first target's settings include overrides inherited from an alias
-	// it was reached through (the resolved alias's own values win).
-	mi := a.ModelInfo
-	if len(a.Targets) > 0 {
-		mi = a.Targets[0].Settings(a).ModelInfo
-	}
-	applyOverrides(m, mi)
+	applyOverrides(m, effectiveInfo(a))
 	return m
 }
 
