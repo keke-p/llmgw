@@ -9,8 +9,13 @@
 package chat
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // Format identifies a wire API format.
@@ -88,9 +93,11 @@ type Message struct {
 
 // Part is a piece of message content.
 type Part struct {
-	Type  string // "text" | "image"
+	Type  string // "text" | "image" | "file" | "audio"
 	Text  string
 	Image *Image
+	File  *File
+	Audio *Audio
 }
 
 // Image is either a remote URL or inline base64 data.
@@ -98,6 +105,88 @@ type Image struct {
 	URL       string // http(s) URL, empty when Data is set
 	Data      string // base64 (no data: prefix)
 	MediaType string // e.g. image/png
+}
+
+// File is a binary document (PDF, ...): inline base64 data, a remote URL or a
+// provider-side file ID. Text documents are converted to text parts on input
+// and never appear here.
+type File struct {
+	Data      string // base64 (no data: prefix)
+	URL       string // http(s) URL
+	FileID    string // provider file ID (OpenAI file_id, Anthropic file_id)
+	MediaType string // e.g. application/pdf
+	Filename  string
+}
+
+// Audio is inline base64 audio (OpenAI input_audio).
+type Audio struct {
+	Data   string // base64
+	Format string // wav | mp3 | ...
+}
+
+// IsTextMediaType reports whether a document of this media type can be
+// handed to a model as plain text.
+func IsTextMediaType(mt string) bool {
+	mt, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(mt)), ";")
+	if strings.HasPrefix(mt, "text/") {
+		return true
+	}
+	switch mt {
+	case "application/json", "application/xml", "application/x-yaml", "application/yaml",
+		"application/x-ndjson", "application/javascript", "application/x-sh", "application/sql":
+		return true
+	}
+	return false
+}
+
+// DecodeTextDocument decodes base64 text data (standard or URL-safe, padded or
+// not) and checks that it is UTF-8.
+func DecodeTextDocument(b64 string) (string, error) {
+	b64 = strings.TrimRight(strings.TrimSpace(b64), "=")
+	var raw []byte
+	var err error
+	if strings.ContainsAny(b64, "-_") {
+		raw, err = base64.RawURLEncoding.DecodeString(b64)
+	} else {
+		raw, err = base64.RawStdEncoding.DecodeString(b64)
+	}
+	if err != nil {
+		return "", errors.New("invalid base64 data")
+	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")) // BOM
+	if !utf8.Valid(raw) {
+		return "", errors.New("text document is not valid UTF-8")
+	}
+	return string(raw), nil
+}
+
+// SniffDocument guesses the media type of base64 document data from magic
+// bytes, falling back to the file name extension; "" when unknown.
+func SniffDocument(b64, filename string) string {
+	if strings.HasPrefix(b64, "JVBERi0") { // %PDF-
+		return "application/pdf"
+	}
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".pdf":
+		return "application/pdf"
+	case ".txt", ".log":
+		return "text/plain"
+	case ".md", ".markdown":
+		return "text/markdown"
+	case ".csv":
+		return "text/csv"
+	case ".tsv":
+		return "text/tab-separated-values"
+	case ".html", ".htm":
+		return "text/html"
+	case ".json":
+		return "application/json"
+	case ".xml":
+		return "application/xml"
+	case ".yaml", ".yml":
+		return "application/yaml"
+	}
+	return ""
 }
 
 // Tool is a function tool definition.
@@ -163,6 +252,27 @@ func (m *Message) Images() []*Image {
 		}
 	}
 	return out
+}
+
+// HasMedia reports whether the message has non-text content parts.
+func (m *Message) HasMedia() bool {
+	for _, p := range m.Content {
+		if p.Type != "text" {
+			return true
+		}
+	}
+	return false
+}
+
+// CountParts returns the number of content parts of the given type.
+func (m *Message) CountParts(typ string) int {
+	n := 0
+	for _, p := range m.Content {
+		if p.Type == typ {
+			n++
+		}
+	}
+	return n
 }
 
 // TextPart is a convenience constructor.

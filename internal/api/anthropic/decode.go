@@ -38,6 +38,7 @@ type block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
 	Source    *imageSource    `json:"source"`
+	Title     string          `json:"title"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
@@ -48,11 +49,14 @@ type block struct {
 	Signature string          `json:"signature"`
 }
 
+// imageSource is the source of an image or document block.
 type imageSource struct {
-	Type      string `json:"type"` // base64 | url
-	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
-	URL       string `json:"url"`
+	Type      string          `json:"type"` // base64 | url | text | content | file
+	MediaType string          `json:"media_type"`
+	Data      string          `json:"data"`
+	URL       string          `json:"url"`
+	FileID    string          `json:"file_id"`
+	Content   json.RawMessage `json:"content"` // content source: string or blocks
 }
 
 type tool struct {
@@ -188,6 +192,66 @@ func imagePart(src *imageSource) (chat.Part, *gwerr.Error) {
 	return chat.Part{}, gwerr.BadRequest("unsupported image source type %q", src.Type)
 }
 
+// documentParts converts a document block. Text documents (text and content
+// sources, base64 text/*) become text parts so that every upstream can read
+// them; PDFs and other binary documents become file parts.
+func documentParts(b block) ([]chat.Part, *gwerr.Error) {
+	src := b.Source
+	if src == nil {
+		return nil, gwerr.BadRequest("document block requires source")
+	}
+	switch src.Type {
+	case "text":
+		return []chat.Part{chat.TextPart(src.Data)}, nil
+	case "content":
+		inner, ge := parseBlocks(src.Content)
+		if ge != nil {
+			return nil, ge
+		}
+		var out []chat.Part
+		for _, ib := range inner {
+			switch ib.Type {
+			case "text":
+				out = append(out, chat.TextPart(ib.Text))
+			case "image":
+				p, ge := imagePart(ib.Source)
+				if ge != nil {
+					return nil, ge
+				}
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	case "base64":
+		mt := src.MediaType
+		if mt == "" {
+			mt = chat.SniffDocument(src.Data, b.Title)
+		}
+		if chat.IsTextMediaType(mt) {
+			text, err := chat.DecodeTextDocument(src.Data)
+			if err != nil {
+				return nil, gwerr.BadRequest("document: %v", err)
+			}
+			return []chat.Part{chat.TextPart(text)}, nil
+		}
+		if mt == "" {
+			mt = "application/pdf"
+		}
+		return []chat.Part{{Type: "file", File: &chat.File{Data: src.Data, MediaType: mt, Filename: b.Title}}}, nil
+	case "url":
+		if src.URL == "" {
+			return nil, gwerr.BadRequest("document url source requires url")
+		}
+		return []chat.Part{{Type: "file", File: &chat.File{URL: src.URL, MediaType: "application/pdf", Filename: b.Title}}}, nil
+	case "file":
+		if src.FileID == "" {
+			return nil, gwerr.BadRequest("document file source requires file_id")
+		}
+		return []chat.Part{{Type: "file", File: &chat.File{FileID: src.FileID, Filename: b.Title}}}, nil
+	}
+	return nil, gwerr.BadRequest("unsupported document source type %q", src.Type)
+}
+
 // parseMessage converts one Anthropic message to common messages. A user turn
 // carrying tool_result blocks becomes tool messages (first, so they directly
 // follow the assistant's tool calls) plus a user message for the rest.
@@ -216,7 +280,7 @@ func parseMessage(m message) ([]chat.Message, *gwerr.Error) {
 	}
 	main := chat.Message{Role: m.Role}
 	var tools []chat.Message
-	var extra []chat.Part // images returned inside tool results
+	var extra []chat.Part // images and documents returned inside tool results
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
@@ -227,6 +291,12 @@ func parseMessage(m message) ([]chat.Message, *gwerr.Error) {
 				return nil, ge
 			}
 			main.Content = append(main.Content, p)
+		case "document":
+			ps, ge := documentParts(b)
+			if ge != nil {
+				return nil, ge
+			}
+			main.Content = append(main.Content, ps...)
 		case "tool_use", "server_tool_use":
 			args := "{}"
 			if in := bytes.TrimSpace(b.Input); len(in) > 0 && string(in) != "null" {
@@ -250,6 +320,18 @@ func parseMessage(m message) ([]chat.Message, *gwerr.Error) {
 					if p, ge := imagePart(ib.Source); ge == nil {
 						extra = append(extra, p)
 					}
+				case "document":
+					ps, ge := documentParts(ib)
+					if ge != nil {
+						return nil, ge
+					}
+					for _, p := range ps {
+						if p.Type == "text" {
+							texts = append(texts, p.Text)
+						} else {
+							extra = append(extra, p)
+						}
+					}
 				}
 			}
 			text := strings.Join(texts, "\n")
@@ -261,7 +343,7 @@ func parseMessage(m message) ([]chat.Message, *gwerr.Error) {
 			main.Reasoning += b.Thinking
 			main.ReasoningSignature = b.Signature
 		default:
-			// redacted_thinking, document, search_result, ... are dropped.
+			// redacted_thinking, search_result, ... are dropped.
 		}
 	}
 	out := tools
@@ -303,7 +385,9 @@ func EstimateTokens(in *upstream.Inbound, rawTools json.RawMessage) int {
 			count(tc.Name)
 			count(tc.Arguments)
 		}
-		n += 800 * len(m.Images()) // rough per-image cost
+		n += 800 * len(m.Images())        // rough per-image cost
+		n += 3000 * m.CountParts("file")  // rough per-document cost (a few PDF pages)
+		n += 1000 * m.CountParts("audio") // rough per-clip cost
 	}
 	count(string(rawTools))
 	if n < 1 {

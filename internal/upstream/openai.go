@@ -55,6 +55,19 @@ type oaContentPart struct {
 	ImageURL *struct {
 		URL string `json:"url"`
 	} `json:"image_url,omitempty"`
+	File       *oaFile  `json:"file,omitempty"`
+	InputAudio *oaAudio `json:"input_audio,omitempty"`
+}
+
+type oaFile struct {
+	Filename string `json:"filename,omitempty"`
+	FileData string `json:"file_data,omitempty"`
+	FileID   string `json:"file_id,omitempty"`
+}
+
+type oaAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 // passthroughOptions are Ollama option names that OpenAI-compatible local servers
@@ -86,8 +99,7 @@ func BuildOpenAIChat(req *chat.Request, model string) ([]byte, error) {
 		if m.Role != "tool" {
 			om.Name = m.Name
 		}
-		imgs := m.Images()
-		if len(imgs) == 0 {
+		if !m.HasMedia() {
 			om.Content = m.Text()
 			if m.Role == "assistant" && len(m.ToolCalls) > 0 && om.Content == "" {
 				om.Content = nil
@@ -104,6 +116,19 @@ func BuildOpenAIChat(req *chat.Request, model string) ([]byte, error) {
 						URL string `json:"url"`
 					}{URL: imageURL(p.Image)}
 					parts = append(parts, cp)
+				case "file":
+					f, err := toOAFile(p.File)
+					if err != nil {
+						return nil, err
+					}
+					parts = append(parts, oaContentPart{Type: "file", File: f})
+				case "audio":
+					format := p.Audio.Format
+					if format == "" {
+						format = "wav"
+					}
+					parts = append(parts, oaContentPart{Type: "input_audio",
+						InputAudio: &oaAudio{Data: p.Audio.Data, Format: format}})
 				}
 			}
 			om.Content = parts
@@ -176,6 +201,27 @@ func BuildOpenAIChat(req *chat.Request, model string) ([]byte, error) {
 		body["reasoning_effort"] = "none"
 	}
 	return json.Marshal(body)
+}
+
+func toOAFile(f *chat.File) (*oaFile, error) {
+	switch {
+	case f.Data != "":
+		mt := f.MediaType
+		if mt == "" {
+			mt = "application/pdf"
+		}
+		name := f.Filename
+		if name == "" {
+			name = "document"
+			if mt == "application/pdf" {
+				name += ".pdf"
+			}
+		}
+		return &oaFile{Filename: name, FileData: "data:" + mt + ";base64," + f.Data}, nil
+	case f.FileID != "":
+		return &oaFile{FileID: f.FileID}, nil
+	}
+	return nil, &ConversionError{"remote document URLs are not supported by OpenAI-compatible providers; send base64 data instead"}
 }
 
 func imageURL(img *chat.Image) string {

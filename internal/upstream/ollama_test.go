@@ -44,6 +44,16 @@ func TestBuildOllamaChat(t *testing.T) {
 			err:  true,
 		},
 		{
+			name: "file rejected",
+			req:  &chat.Request{Messages: []chat.Message{{Role: "user", Content: []chat.Part{{Type: "file", File: &chat.File{Data: "JVBERi0", MediaType: "application/pdf"}}}}}},
+			err:  true,
+		},
+		{
+			name: "audio rejected",
+			req:  &chat.Request{Messages: []chat.Message{{Role: "user", Content: []chat.Part{{Type: "audio", Audio: &chat.Audio{Data: "UklG"}}}}}},
+			err:  true,
+		},
+		{
 			name: "tool round trip",
 			req: &chat.Request{
 				Messages: []chat.Message{

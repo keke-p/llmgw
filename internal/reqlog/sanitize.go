@@ -19,8 +19,8 @@ const (
 	maxNumberArray = 64
 )
 
-// Sanitize prepares a body for storage: base64 images become "[image: 12KB]"
-// placeholders, long number arrays become "[N numbers]", and the result is
+// Sanitize prepares a body for storage: base64 images, documents and audio
+// become "[image: 12KB]" / "[file: 12KB]" / "[audio: 12KB]" placeholders, long number arrays become "[N numbers]", and the result is
 // truncated to maxBytes (0 = unlimited). Non-JSON bodies are only truncated.
 // The original bytes are kept when nothing was replaced.
 func Sanitize(body []byte, maxBytes int) (string, bool) {
@@ -59,19 +59,32 @@ func walk(v any, parentKey string) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		changed := false
-		// Anthropic image source: {"type":"base64","media_type":...,"data":"..."}
+		// Anthropic image/document source: {"type":"base64","media_type":...,"data":"..."}
 		isB64Source := x["type"] == "base64"
+		srcKind := "image"
+		if mt, _ := x["media_type"].(string); mt != "" {
+			srcKind = mediaKind(mt)
+		}
 		for k, val := range x {
-			if s, ok := val.(string); ok && k == "data" && isB64Source && len(s) > 32 {
-				x[k] = placeholder(s)
-				changed = true
+			s, isStr := val.(string)
+			switch {
+			case isStr && k == "data" && isB64Source && len(s) > 32:
+				x[k] = placeholder(srcKind, s)
+			case isStr && k == "data" && parentKey == "input_audio" && len(s) > 32:
+				// OpenAI: "input_audio": {"data": "<base64>", "format": "wav"}
+				x[k] = placeholder("audio", s)
+			case isStr && k == "file_data" && len(s) > 32 && !strings.HasPrefix(s, "data:"):
+				// OpenAI: "file": {"file_data": "<base64>"} without a data: prefix
+				x[k] = placeholder("file", s)
+			default:
+				nv, c := walk(val, k)
+				if c {
+					x[k] = nv
+					changed = true
+				}
 				continue
 			}
-			nv, c := walk(val, k)
-			if c {
-				x[k] = nv
-				changed = true
-			}
+			changed = true
 		}
 		return x, changed
 	case []any:
@@ -82,7 +95,7 @@ func walk(v any, parentKey string) (any, bool) {
 		for i, val := range x {
 			// Ollama: "images": ["<base64>", ...]
 			if s, ok := val.(string); ok && parentKey == "images" && len(s) > 32 {
-				x[i] = placeholder(s)
+				x[i] = placeholder("image", s)
 				changed = true
 				continue
 			}
@@ -94,25 +107,36 @@ func walk(v any, parentKey string) (any, bool) {
 		}
 		return x, changed
 	case string:
-		// OpenAI: "data:image/png;base64,...."
+		// OpenAI: "data:image/png;base64,...." / "data:application/pdf;base64,..."
 		if strings.HasPrefix(x, "data:") {
 			if i := strings.Index(x, ";base64,"); i > 0 && len(x) > i+8+32 {
-				return placeholder(x[i+8:]), true
+				return placeholder(mediaKind(x[len("data:"):i]), x[i+8:]), true
 			}
 		}
 		if len(x) >= minBase64Len && looksBase64(x) {
-			return placeholder(x), true
+			return placeholder("image", x), true
 		}
 	}
 	return v, false
 }
 
-func placeholder(b64 string) string {
+// mediaKind maps a media type to a placeholder label.
+func mediaKind(mt string) string {
+	switch {
+	case strings.HasPrefix(mt, "image/"):
+		return "image"
+	case strings.HasPrefix(mt, "audio/"):
+		return "audio"
+	}
+	return "file"
+}
+
+func placeholder(kind, b64 string) string {
 	n := len(b64) * 3 / 4
 	if n < 1024 {
-		return fmt.Sprintf("[image: %dB]", n)
+		return fmt.Sprintf("[%s: %dB]", kind, n)
 	}
-	return fmt.Sprintf("[image: %dKB]", (n+512)/1024)
+	return fmt.Sprintf("[%s: %dKB]", kind, (n+512)/1024)
 }
 
 func allNumbers(a []any) bool {

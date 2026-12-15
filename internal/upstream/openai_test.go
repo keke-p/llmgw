@@ -31,6 +31,21 @@ func TestBuildOpenAIChat(t *testing.T) {
 				"messages":[{"role":"user","content":[{"type":"text","text":"see"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,QUJD"}}]}]}`,
 		},
 		{
+			name: "file and audio parts",
+			req: &chat.Request{Messages: []chat.Message{{Role: "user", Content: []chat.Part{
+				chat.TextPart("read"),
+				{Type: "file", File: &chat.File{Data: "JVBERi0", MediaType: "application/pdf", Filename: "a.pdf"}},
+				{Type: "file", File: &chat.File{Data: "JVBERi0", MediaType: "application/pdf"}},
+				{Type: "file", File: &chat.File{FileID: "file-1"}},
+				{Type: "audio", Audio: &chat.Audio{Data: "UklG", Format: "mp3"}}}}}},
+			want: `{"model":"m","stream":true,"stream_options":{"include_usage":true},
+				"messages":[{"role":"user","content":[{"type":"text","text":"read"},
+					{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,JVBERi0"}},
+					{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0"}},
+					{"type":"file","file":{"file_id":"file-1"}},
+					{"type":"input_audio","input_audio":{"data":"UklG","format":"mp3"}}]}]}`,
+		},
+		{
 			name: "tools and ollama options",
 			req: &chat.Request{
 				Messages: []chat.Message{
@@ -58,6 +73,16 @@ func TestBuildOpenAIChat(t *testing.T) {
 			}
 			assertJSONEqual(t, got, c.want)
 		})
+	}
+}
+
+func TestBuildOpenAIChatRemoteFileRejected(t *testing.T) {
+	req := &chat.Request{Messages: []chat.Message{{Role: "user", Content: []chat.Part{
+		{Type: "file", File: &chat.File{URL: "https://x/a.pdf", MediaType: "application/pdf"}}}}}}
+	_, err := BuildOpenAIChat(req, "m")
+	var ce *ConversionError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected ConversionError, got %v", err)
 	}
 }
 

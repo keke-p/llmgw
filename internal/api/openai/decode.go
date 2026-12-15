@@ -56,6 +56,15 @@ type contentPart struct {
 	ImageURL *struct {
 		URL string `json:"url"`
 	} `json:"image_url"`
+	File *struct {
+		FileData string `json:"file_data"`
+		FileID   string `json:"file_id"`
+		Filename string `json:"filename"`
+	} `json:"file"`
+	InputAudio *struct {
+		Data   string `json:"data"`
+		Format string `json:"format"`
+	} `json:"input_audio"`
 }
 
 type toolCall struct {
@@ -208,8 +217,23 @@ func parseMessage(m message) (chat.Message, *gwerr.Error) {
 					return cm, err
 				}
 				cm.Content = append(cm.Content, chat.Part{Type: "image", Image: img})
+			case "file":
+				if p.File == nil {
+					return cm, gwerr.BadRequest("file part requires a file object")
+				}
+				part, err := filePart(p.File.FileData, p.File.FileID, p.File.Filename)
+				if err != nil {
+					return cm, err
+				}
+				cm.Content = append(cm.Content, part)
+			case "input_audio":
+				if p.InputAudio == nil || p.InputAudio.Data == "" {
+					return cm, gwerr.BadRequest("input_audio.data is required")
+				}
+				cm.Content = append(cm.Content, chat.Part{Type: "audio",
+					Audio: &chat.Audio{Data: p.InputAudio.Data, Format: p.InputAudio.Format}})
 			default:
-				// Unsupported part types (audio, file, ...) are dropped.
+				// Other part types (refusal, ...) are dropped.
 			}
 		}
 	default:
@@ -219,6 +243,41 @@ func parseMessage(m message) (chat.Message, *gwerr.Error) {
 		cm.ToolCalls = append(cm.ToolCalls, chat.ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
 	}
 	return cm, nil
+}
+
+// filePart converts an OpenAI file content part. file_data is a base64 data URL
+// (raw base64 is accepted too). Text documents become text parts so that
+// every upstream can read them.
+func filePart(fileData, fileID, filename string) (chat.Part, *gwerr.Error) {
+	if fileData == "" {
+		if fileID == "" {
+			return chat.Part{}, gwerr.BadRequest("file part requires file_data or file_id")
+		}
+		return chat.Part{Type: "file", File: &chat.File{FileID: fileID, Filename: filename}}, nil
+	}
+	data, mt := fileData, ""
+	if rest, ok := strings.CutPrefix(fileData, "data:"); ok {
+		meta, d, found := strings.Cut(rest, ",")
+		if !found || !strings.HasSuffix(meta, ";base64") {
+			return chat.Part{}, gwerr.BadRequest("file_data must be a base64 data URL")
+		}
+		data, mt = d, strings.TrimSuffix(meta, ";base64")
+	}
+	if mt == "" || mt == "application/octet-stream" {
+		if s := chat.SniffDocument(data, filename); s != "" {
+			mt = s
+		} else if mt == "" {
+			mt = "application/pdf"
+		}
+	}
+	if chat.IsTextMediaType(mt) {
+		text, err := chat.DecodeTextDocument(data)
+		if err != nil {
+			return chat.Part{}, gwerr.BadRequest("file %q: %v", filename, err)
+		}
+		return chat.TextPart(text), nil
+	}
+	return chat.Part{Type: "file", File: &chat.File{Data: data, MediaType: mt, Filename: filename}}, nil
 }
 
 // ParseImageURL handles data: URLs (inline base64) and http(s) URLs.

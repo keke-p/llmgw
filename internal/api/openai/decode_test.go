@@ -65,6 +65,45 @@ func TestParseChatRequest(t *testing.T) {
 	}
 }
 
+func TestParseChatRequestFiles(t *testing.T) {
+	body := `{"model":"m","messages":[{"role":"user","content":[
+		{"type":"text","text":"read"},
+		{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQK"}},
+		{"type":"file","file":{"filename":"b.pdf","file_data":"JVBERi0xLjQK"}},
+		{"type":"file","file":{"file_id":"file-abc"}},
+		{"type":"file","file":{"filename":"notes.md","file_data":"data:text/markdown;base64,IyDmlofmm7gK"}},
+		{"type":"file","file":{"filename":"c.csv","file_data":"YSxiCjEsMgo="}},
+		{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}},
+		{"type":"refusal","refusal":"no"}
+	]}]}`
+	in, ge := ParseChatRequest([]byte(body))
+	if ge != nil {
+		t.Fatal(ge)
+	}
+	c := in.Req.Messages[0].Content
+	if len(c) != 7 {
+		t.Fatalf("parts = %+v", c)
+	}
+	if f := c[1].File; c[1].Type != "file" || f.Data != "JVBERi0xLjQK" || f.MediaType != "application/pdf" || f.Filename != "a.pdf" {
+		t.Errorf("pdf data url = %+v", c[1])
+	}
+	if f := c[2].File; c[2].Type != "file" || f.MediaType != "application/pdf" {
+		t.Errorf("raw base64 pdf = %+v", c[2])
+	}
+	if f := c[3].File; c[3].Type != "file" || f.FileID != "file-abc" {
+		t.Errorf("file id = %+v", c[3])
+	}
+	if c[4].Type != "text" || c[4].Text != "# 文書\n" {
+		t.Errorf("markdown must become text: %+v", c[4])
+	}
+	if c[5].Type != "text" || c[5].Text != "a,b\n1,2\n" {
+		t.Errorf("csv (sniffed by extension) must become text: %+v", c[5])
+	}
+	if a := c[6].Audio; c[6].Type != "audio" || a.Data != "UklGRg==" || a.Format != "wav" {
+		t.Errorf("audio = %+v", c[6])
+	}
+}
+
 func TestParseChatRequestErrors(t *testing.T) {
 	cases := map[string]string{
 		"invalid json":  `{`,
@@ -72,6 +111,9 @@ func TestParseChatRequestErrors(t *testing.T) {
 		"bad role":      `{"model":"m","messages":[{"role":"wizard","content":"x"}]}`,
 		"bad image url": `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"ftp://x"}}]}]}`,
 		"bad stop":      `{"model":"m","messages":[{"role":"user","content":"x"}],"stop":5}`,
+		"empty file":    `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{}}]}]}`,
+		"bad text file": `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:text/plain;base64,//79"}}]}]}`,
+		"no audio data": `{"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"wav"}}]}]}`,
 	}
 	for name, body := range cases {
 		if _, ge := ParseChatRequest([]byte(body)); ge == nil || ge.Status != 400 {

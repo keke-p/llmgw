@@ -56,6 +56,12 @@ func BuildOllamaChat(req *chat.Request, model string) ([]byte, error) {
 		}
 	}
 	for _, m := range req.Messages {
+		if m.CountParts("file") > 0 {
+			return nil, &ConversionError{"file inputs (PDF, ...) are not supported by Ollama providers; use an OpenAI-compatible provider that accepts files, or send the document as text or images"}
+		}
+		if m.CountParts("audio") > 0 {
+			return nil, &ConversionError{"audio inputs are not supported by Ollama providers"}
+		}
 		om := olMessage{Role: m.Role, Content: m.Text(), Thinking: m.Reasoning}
 		for _, img := range m.Images() {
 			if img.Data == "" {

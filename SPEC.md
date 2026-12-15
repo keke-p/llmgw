@@ -84,7 +84,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
 | `POST /v1/messages/count_tokens` | 上流で正確に数えられない場合は概算値を返す（文字数ベース等）。Claude Code がこのエンドポイントを呼ぶため 404 にはしない |
 
 要件：
-- `system`（文字列 / ブロック配列の両方）、`messages` のコンテンツブロック（`text`、`image`、`tool_use`、`tool_result`）、`tools`、`tool_choice`、`stop_sequences`、`max_tokens`、`temperature`、`top_p`、`top_k` に対応
+- `system`（文字列 / ブロック配列の両方）、`messages` のコンテンツブロック（`text`、`image`、`document`、`tool_use`、`tool_result`）、`tools`、`tool_choice`、`stop_sequences`、`max_tokens`、`temperature`、`top_p`、`top_k` に対応
 - `thinking` が指定され上流が推論出力（Ollama の `thinking`、OpenAI互換の `reasoning_content` 等）を返す場合は `thinking` ブロックに変換する。対応しない上流では無視する
 - `cache_control` 等の Anthropic 固有でローカルでは意味のないフィールドはエラーにせず無視する
 - `anthropic-version`、`anthropic-beta` ヘッダは受け付けるが、上流が Anthropic 互換で直接中継する場合以外は解釈しなくてよい
@@ -209,7 +209,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
   - 保存するのは「クライアントから受けたリクエスト」と「クライアントに返したレスポンス」（受信形式のまま）。変換のデバッグ用に、上流へ送ったリクエストも保存するオプション（デフォルト無効）を設ける
   - ストリーミング時はチャンクを組み立てて最終的な完全レスポンス（content、tool_calls / tool_use、thinking）として保存
   - タイムアウト・切断で中断した場合も、そこまでに生成された部分を「中断」の印付きで保存する
-  - 画像の base64 データは保存時に `[image: 123KB]` のようなプレースホルダに置換
+  - 画像・ファイル（PDF 等）・音声の base64 データは、保存時に `[image: 123KB]`／`[file: 123KB]`／`[audio: 123KB]` のようなプレースホルダに置換
   - 1レコードあたりの本文サイズ上限（デフォルト 1MB）を設け、超過分は切り詰めて印を付ける
 - ログ書き込みは非同期（チャネル + バッチ書き込み）にし、リクエストのレイテンシに影響させない
 - **保持期間**（デフォルト30日、設定可能）を過ぎたログは定期削除

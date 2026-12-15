@@ -66,6 +66,49 @@ func TestParseMessages(t *testing.T) {
 	}
 }
 
+func TestParseMessagesDocuments(t *testing.T) {
+	in, ge := ParseMessages([]byte(`{"model":"m","max_tokens":10,"messages":[
+		{"role":"user","content":[
+			{"type":"document","title":"spec.pdf","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0"}},
+			{"type":"document","source":{"type":"text","media_type":"text/plain","data":"plain body"}},
+			{"type":"document","source":{"type":"base64","media_type":"text/plain","data":"5pel5pys6Kqe"}},
+			{"type":"document","source":{"type":"content","content":[{"type":"text","text":"chunk1"},{"type":"text","text":"chunk2"}]}},
+			{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}},
+			{"type":"document","source":{"type":"file","file_id":"file_1"}},
+			{"type":"tool_result","tool_use_id":"t1","content":[
+				{"type":"document","source":{"type":"text","data":"tool text"}},
+				{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0"}}]}
+		]}]}`))
+	if ge != nil {
+		t.Fatal(ge)
+	}
+	msgs := in.Req.Messages
+	if len(msgs) != 2 || msgs[0].Role != "tool" || msgs[0].Text() != "tool text" {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	c := msgs[1].Content
+	if len(c) != 8 {
+		t.Fatalf("parts = %+v", c)
+	}
+	if f := c[0].File; c[0].Type != "file" || f.Data != "JVBERi0" || f.MediaType != "application/pdf" || f.Filename != "spec.pdf" {
+		t.Errorf("pdf = %+v", c[0])
+	}
+	for i, want := range []string{"plain body", "日本語", "chunk1", "chunk2"} {
+		if c[1+i].Type != "text" || c[1+i].Text != want {
+			t.Errorf("part %d = %+v, want text %q", 1+i, c[1+i], want)
+		}
+	}
+	if c[5].File == nil || c[5].File.URL != "https://x/a.pdf" {
+		t.Errorf("url = %+v", c[5])
+	}
+	if c[6].File == nil || c[6].File.FileID != "file_1" {
+		t.Errorf("file id = %+v", c[6])
+	}
+	if c[7].Type != "file" {
+		t.Errorf("tool result pdf must move to the user message: %+v", c[7])
+	}
+}
+
 func TestParseMessagesErrors(t *testing.T) {
 	for name, body := range map[string]string{
 		"no messages": `{"model":"m","max_tokens":1,"messages":[]}`,
