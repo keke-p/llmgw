@@ -725,6 +725,109 @@ function jsonArea(value, rows = 4) {
   return ta;
 }
 
+// ------------------------------------------------- media input test (alias)
+// Assists setting an alias's model info: sends a small generated image or PDF
+// whose answer is random (a fill color / a verification code) through the
+// saved alias, as the admin via the Playground, and shows what came back.
+// Nothing is changed automatically: upstreams report unsupported input in
+// different ways, so the admin reads the result and sets model info.
+
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (bytes) => {
+  let c = 0xffffffff;
+  for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const u32 = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+const bytesToB64 = (bytes) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
+const pick = (arr) => arr[crypto.getRandomValues(new Uint32Array(1))[0] % arr.length];
+
+// testPNG returns a 32x32 PNG filled with rgb (zlib stored block, no compression).
+function testPNG([r, g, b]) {
+  const size = 32;
+  const raw = [];
+  for (let y = 0; y < size; y++) {
+    raw.push(0); // filter: none
+    for (let x = 0; x < size; x++) raw.push(r, g, b);
+  }
+  let s1 = 1, s2 = 0;
+  for (const v of raw) { s1 = (s1 + v) % 65521; s2 = (s2 + s1) % 65521; }
+  const len = raw.length;
+  const zlib = [0x78, 0x01, 0x01, len & 0xff, len >> 8, ~len & 0xff, (~len >> 8) & 0xff, ...raw, ...u32(((s2 << 16) | s1) >>> 0)];
+  const chunk = (type, data) => {
+    const td = [...type].map((c) => c.charCodeAt(0)).concat(data);
+    return [...u32(data.length), ...td, ...u32(crc32(td))];
+  };
+  return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...chunk('IHDR', [...u32(size), ...u32(size), 8, 2, 0, 0, 0]),
+    ...chunk('IDAT', zlib), ...chunk('IEND', [])]);
+}
+
+// testPDF returns a one-page PDF that shows text (ASCII only).
+function testPDF(text) {
+  const content = `BT /F1 24 Tf 72 700 Td (${text}) Tj ET`;
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n';
+  const offsets = objs.map((o, i) => { const at = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return btoa(out);
+}
+
+const mediaTests = {
+  image: {
+    label: '画像でテスト',
+    build() {
+      const [name, rgb] = pick([['red', [230, 0, 0]], ['green', [0, 170, 0]], ['blue', [0, 0, 230]], ['yellow', [250, 220, 0]]]);
+      return { expect: name, part: { type: 'image_url', image_url: { url: 'data:image/png;base64,' + bytesToB64(testPNG(rgb)) } },
+        prompt: 'What single color fills this image? Answer with one English color word only.' };
+    },
+  },
+  pdf: {
+    label: 'PDFでテスト',
+    build() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const code = Array.from({ length: 8 }, (_, i) => (i === 4 ? '-' : '') + pick([...chars])).join('');
+      return { expect: code, part: { type: 'file', file: { filename: 'llmgw-test.pdf', file_data: 'data:application/pdf;base64,' + testPDF('The verification code is ' + code) } },
+        prompt: 'What is the verification code written in this PDF? Answer with the code only.' };
+    },
+  },
+};
+
+async function runMediaTest(kind, alias, out) {
+  const t = mediaTests[kind].build();
+  const body = { model: alias, stream: false, max_tokens: 1024,
+    messages: [{ role: 'user', content: [{ type: 'text', text: t.prompt }, t.part] }] };
+  out.replaceChildren(h('div', { class: 'muted small' }, `${mediaTests[kind].label}: 送信中…（期待する答え: ${t.expect}）`));
+  const started = performance.now();
+  let status = 200, answer = null, raw;
+  try {
+    raw = await api('POST', '/playground/v1/chat/completions', body);
+    const msg = (((raw || {}).choices || [])[0] || {}).message || {};
+    answer = typeof msg.content === 'string' ? msg.content : '';
+  } catch (e) {
+    status = e.status || 0;
+    raw = e.message || String(e);
+  }
+  const ms = Math.round(performance.now() - started);
+  const matched = answer !== null && answer.toUpperCase().includes(t.expect.toUpperCase());
+  out.replaceChildren(h('div', {},
+    h('div', { class: 'row' }, h('strong', {}, mediaTests[kind].label), status ? statusBadge(status) : badge('通信エラー', 'err'),
+      answer !== null ? badge(matched ? '期待どおり' : '期待と違う', matched ? 'ok' : 'warn') : null,
+      h('span', { class: 'muted small' }, fmtMs(ms))),
+    h('dl', { class: 'kv' },
+      h('dt', {}, '期待する答え'), h('dd', { class: 'mono' }, t.expect),
+      h('dt', {}, answer !== null ? '応答' : 'エラー'), h('dd', { class: 'mono' }, answer !== null ? (answer || '(空)') : raw)),
+    answer !== null ? h('details', {}, h('summary', { class: 'small' }, '応答の JSON'), h('pre', {}, pretty(raw))) : null));
+}
+
 async function editAlias(a, providers, allAliases = []) {
   const isNew = !a;
   a = a || { name: '', description: '', enabled: true, targets: [], params: {}, model_info: {}, fallback_on_ttft_timeout: null, effective: [] };
@@ -797,6 +900,18 @@ async function editAlias(a, providers, allAliases = []) {
   const miPdf = h('select', {}, [['', '自動（なし）'], ['true', 'あり'], ['false', 'なし']].map(([x, l]) =>
     h('option', { value: x, selected: String(mi.pdf ?? '') === x ? 'selected' : null }, l)));
   const triValue = (sel) => (sel.value === '' ? null : sel.value === 'true');
+  const mediaOut = h('div', { class: 'mt8' });
+  const mediaBtn = (kind) => h('button', { class: 'small', type: 'button', disabled: isNew ? 'disabled' : null,
+    onclick: async (e) => {
+      e.target.disabled = true;
+      try { await runMediaTest(kind, a.name, mediaOut); } finally { e.target.disabled = false; }
+    } }, mediaTests[kind].label);
+  const mediaTestBox = h('div', { class: 'mt8' },
+    h('div', { class: 'row' }, mediaBtn('image'), mediaBtn('pdf')),
+    h('p', { class: 'muted small' }, isNew
+      ? '保存後に使えます。'
+      : '保存済みの設定でこのエイリアスに小さな画像／PDF を送り、応答を表示します（管理者として実行し、リクエストログに残ります）。結果は自動では反映しないので、見て上の「画像入力」「PDF入力」を設定してください。上流によっては利用料がかかります。'),
+    mediaOut);
   const body = h('div', {}, datalists,
     h('div', { class: 'grid2' }, field('公開モデル名', name, 'コロン可（name:tag）。Ollama クライアントからは :latest 省略可'), field('説明', desc)),
     h('label', { class: 'check mb12' }, enabled, '有効'),
@@ -815,7 +930,8 @@ async function editAlias(a, providers, allAliases = []) {
       field('コンテキスト長（トークン）', miCtx, '空欄なら自動（Ollama: エイリアス／Modelfile の num_ctx → 実行中の値 → 学習時の最大長）'),
       field('ツール呼び出し', miTools, '自動: Ollama は capabilities、LM Studio は trained_for_tool_use から判定'),
       field('画像入力（vision）', miVision),
-      field('PDF入力', miPdf, '上流から判定できないため、自動は「なし」。LiteLLM互換の /v1/model/info でのみ返す')));
+      field('PDF入力', miPdf, '上流から判定できないため、自動は「なし」。LiteLLM互換の /v1/model/info でのみ返す')),
+    mediaTestBox);
   const payload = () => {
     const p = {};
     const d = defaults.getValue(); if (d !== undefined) p.defaults = d;
