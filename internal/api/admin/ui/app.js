@@ -886,8 +886,25 @@ async function editAlias(a, providers, allAliases = []) {
         h('td', { class: 'small' }, fmtDur(e[k].ms), h('div', { class: 'muted' }, srcLabel[e[k].source] || e[k].source))),
       h('td', {}, e.fallback_on_ttft_timeout ? 'する' : 'しない'))))) : h('p', { class: 'muted small' }, '保存後に実効値が表示されます');
   const params = a.params || {};
-  const defaults = jsonArea(params.defaults);
-  const overrides = jsonArea(params.overrides);
+  // Frequently used parameters have their own controls: think and num_ctx are
+  // overrides, temperature is a default. Values the controls can show are
+  // taken out of the JSON so that each parameter is edited in one place.
+  const dfl = { ...(params.defaults || {}) };
+  const ovr = { ...(params.overrides || {}) };
+  const thinkChoices = [['', '既定（クライアントの指定どおり）'], ['true', 'オン'], ['false', 'オフ'],
+    ['low', 'オン（強さ: low）'], ['medium', 'オン（強さ: medium）'], ['high', 'オン（強さ: high）'], ['max', 'オン（強さ: max）']];
+  const thinkCur = thinkChoices.some(([v]) => v && v === String(ovr.think)) ? String(ovr.think) : '';
+  if (thinkCur) delete ovr.think;
+  const numCtxCur = typeof ovr.num_ctx === 'number' ? ovr.num_ctx : '';
+  if (numCtxCur !== '') delete ovr.num_ctx;
+  const tempCur = typeof dfl.temperature === 'number' ? dfl.temperature : '';
+  if (tempCur !== '') delete dfl.temperature;
+  const defaults = jsonArea(dfl);
+  const overrides = jsonArea(ovr);
+  const thinkSel = h('select', {}, thinkChoices.map(([v, l]) =>
+    h('option', { value: v, selected: thinkCur === v ? 'selected' : null }, l)));
+  const numCtx = h('input', { type: 'number', min: 1, step: 1, value: numCtxCur, placeholder: '既定（上流の設定どおり）' });
+  const temp = h('input', { type: 'number', min: 0, max: 2, step: 0.05, value: tempCur, placeholder: '既定（上流の設定どおり）' });
   const spMode = h('select', {}, [['', 'なし'], ['prepend', '先頭に追加'], ['replace', '置換']].map(([v, l]) =>
     h('option', { value: v, selected: ((params.system_prompt || {}).mode || '') === v ? 'selected' : null }, l)));
   const spText = h('textarea', { rows: 3 }, (params.system_prompt || {}).text || '');
@@ -924,6 +941,13 @@ async function editAlias(a, providers, allAliases = []) {
     h('div', { class: 'grid2' },
       field('defaults（未指定時のみ適用・JSON）', defaults, '例: {"temperature": 0.7}'),
       field('overrides（常に強制・JSON）', overrides, '例: {"num_ctx": 32768, "keep_alive": "30m", "max_tokens": 4096}')),
+    h('div', { class: 'grid2' },
+      field('思考（think）', thinkSel,
+        'クライアントの指定より優先します（overrides の think）。上流への渡し方: Ollama は think、OpenAI互換は reasoning_effort（オン=medium、オフ=none、強さ指定はその値）、Anthropic互換は thinking（強さは無視）。思考を止められないモデル（SubQ Savant など）でオフにすると上流が 400 を返します。対応する強さはモデルによります'),
+      field('コンテキスト長（num_ctx）', numCtx,
+        'クライアントの指定より優先します（overrides の num_ctx）。Ollama 用で、/api/v1/models・/v1/model/info で返すコンテキスト長にも使います。OpenAI互換の上流にもそのまま送られますが、多くは無視します'),
+      field('temperature', temp,
+        'クライアントが指定しなければ使います（defaults の temperature）。強制したいときは overrides の JSON に書いてください。SubQ Savant など 1 以外を受け付けないモデルでは空欄のままにします')),
     h('div', { class: 'grid2' }, field('システムプロンプト', spMode), field('システムプロンプト本文', spText)),
     h('h2', {}, 'モデル情報（LM Studio互換の /api/v1/models・LiteLLM互換の /v1/model/info で返す値の上書き）'),
     h('div', { class: 'grid2' },
@@ -934,8 +958,25 @@ async function editAlias(a, providers, allAliases = []) {
     mediaTestBox);
   const payload = () => {
     const p = {};
-    const d = defaults.getValue(); if (d !== undefined) p.defaults = d;
-    const o = overrides.getValue(); if (o !== undefined) p.overrides = o;
+    const parse = (ta) => { try { return ta.getValue(); } catch (e) { throw new Error('パラメータの JSON が不正です: ' + e.message); } };
+    let d = parse(defaults);
+    let o = parse(overrides);
+    if (thinkSel.value) {
+      const v = thinkSel.value;
+      o = { ...(o || {}), think: v === 'true' ? true : v === 'false' ? false : v };
+    }
+    if (numCtx.value.trim() !== '') {
+      const n = Number(numCtx.value);
+      if (!Number.isInteger(n) || n <= 0) throw new Error('コンテキスト長は正の整数で指定してください');
+      o = { ...(o || {}), num_ctx: n };
+    }
+    if (temp.value.trim() !== '') {
+      const t = Number(temp.value);
+      if (!Number.isFinite(t) || t < 0) throw new Error('temperature は 0 以上の数値で指定してください');
+      d = { ...(d || {}), temperature: t };
+    }
+    if (d !== undefined) p.defaults = d;
+    if (o !== undefined) p.overrides = o;
     if (spMode.value) p.system_prompt = { mode: spMode.value, text: spText.value };
     return { name: name.value, description: desc.value, enabled: enabled.checked,
       targets: [...list.children].map((r) => r.getValue()),
@@ -948,7 +989,7 @@ async function editAlias(a, providers, allAliases = []) {
   const res = await modal(isNew ? 'エイリアスを追加' : `エイリアスを編集: ${a.name}`, body, [
     { label: 'キャンセル' },
     { label: '保存', class: 'primary', action: () => guard(() => {
-      let body; try { body = payload(); } catch (e) { throw new Error('パラメータの JSON が不正です: ' + e.message); }
+      const body = payload();
       return isNew ? api('POST', '/aliases', body) : api('PATCH', `/aliases/${a.id}`, body);
     }) || false }], { wide: true });
   if (res) render();
