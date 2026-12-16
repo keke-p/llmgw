@@ -62,15 +62,24 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 		ta := t.Settings(c.Alias) // merged settings when reached through another alias
 		eff := timeouts.Resolve(settings, t.Provider, ta)
 		prm := params.Parse(ta.Params)
-		name, limit := providerSlot(t.Provider)
-		relP, ge, gone := e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
-		if gone {
-			queuedOut()
-			return
+		relP, skip := e.tryProvider(t, eff, i == len(c.Alias.Targets)-1)
+		if skip {
+			rec.Attempts = append(rec.Attempts, busyAttempt(c.Alias.ID, t))
+			continue
 		}
-		if ge != nil {
-			fail(ge)
-			return
+		if relP == nil {
+			name, limit := providerSlot(t.Provider)
+			var ge *gwerr.Error
+			var gone bool
+			relP, ge, gone = e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
+			if gone {
+				queuedOut()
+				return
+			}
+			if ge != nil {
+				fail(ge)
+				return
+			}
 		}
 		body, res := e.embedAttempt(r.Context(), c, t, eff, rec, prm)
 		relP()

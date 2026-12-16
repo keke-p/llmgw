@@ -267,3 +267,72 @@ func TestBackupAPI(t *testing.T) {
 		}
 	}
 }
+
+// fallback_on_queue: a target whose provider is at its concurrency limit is
+// skipped at once instead of queueing; the last target still queues.
+func TestFallbackOnQueue(t *testing.T) {
+	h := newHarness(t)
+	busy, received, _ := blockingUpstream()
+	defer busy.Close()
+	spare := fakeOllama(t, "from-spare")
+	defer spare.Close()
+	pBusy := h.provider("busy", "ollama", busy.URL)
+	pSpare := h.provider("spare", "ollama", spare.URL)
+	h.exec(`UPDATE providers SET max_concurrency = 1 WHERE id = ?`, pBusy)
+	fast := h.alias("fast", tgt{pBusy, "x"}, tgt{pSpare, "y"})
+	h.exec(`UPDATE aliases SET fallback_on_queue = 1 WHERE id = ?`, fast)
+	h.alias("patient", tgt{pBusy, "x"}, tgt{pSpare, "y"})
+	h.alias("only", tgt{pBusy, "x"})
+	h.exec(`UPDATE aliases SET fallback_on_queue = 1 WHERE name = 'only'`)
+	h.onlyTimeouts(map[string]any{"queue_timeout_ms": 120_000})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	h.postAsync(ctx1, "/v1/chat/completions", `{"model":"patient","stream":true,"messages":[{"role":"user","content":"a"}]}`)
+	<-received // the busy provider's only slot is taken
+
+	// Embeddings and chat both skip the busy provider without waiting.
+	resp, b := h.mustPost("/v1/chat/completions", `{"model":"fast","messages":[{"role":"user","content":"b"}]}`)
+	if resp.StatusCode != 200 || !strings.Contains(b, "from-spare") {
+		t.Fatalf("fast: %d %s", resp.StatusCode, b)
+	}
+	rec := h.record()
+	if len(rec.Attempts) != 2 || rec.Attempts[0].Result != "busy" || rec.Attempts[0].ProviderName != "busy" ||
+		rec.Attempts[1].Result != "ok" || rec.QueueMS != 0 {
+		t.Errorf("attempts = %+v queue_ms = %d", rec.Attempts, rec.QueueMS)
+	}
+
+	// Without the setting the request queues for the busy provider.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ch := h.postAsync(ctx2, "/v1/chat/completions", `{"model":"patient","messages":[{"role":"user","content":"c"}]}`)
+	waitQueued(t, h, pBusy)
+	cancel2()
+	<-ch
+	if rec := h.record(); rec.Alias != "patient" || rec.StatusCode != 499 {
+		t.Errorf("patient: queued request must be dropped from the queue: %+v", rec)
+	}
+
+	// The last (here: only) target queues even with the setting.
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	ch = h.postAsync(ctx3, "/v1/chat/completions", `{"model":"only","messages":[{"role":"user","content":"d"}]}`)
+	waitQueued(t, h, pBusy)
+	cancel3()
+	<-ch
+	if rec := h.record(); rec.Alias != "only" || rec.StatusCode != 499 {
+		t.Errorf("only: queued request must be dropped from the queue: %+v", rec)
+	}
+}
+
+func waitQueued(t *testing.T, h *harness, pid int64) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, waiting := h.srv.Engine().Limits.Stats("provider:" + itoa(pid)); waiting == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("request was not queued")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

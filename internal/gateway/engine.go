@@ -58,6 +58,36 @@ func (e *Engine) acquire(ctx context.Context, name string, limit int, timeout ti
 	}
 }
 
+// tryProvider implements the alias "fallback on queue" setting. For a target
+// that is not the last one, it takes the provider slot only if one is free
+// now: skip=true means the provider is busy and the next target should be
+// tried. release == nil and skip == false mean the caller should queue
+// normally (setting off, last target, or no limit).
+func (e *Engine) tryProvider(t store.Target, eff timeouts.Effective, last bool) (release func(), skip bool) {
+	if e.Limits == nil || !eff.FallbackOnQueue || last {
+		return nil, false
+	}
+	name, limit := providerSlot(t.Provider)
+	if limit <= 0 {
+		return nil, false
+	}
+	rel, ok := e.Limits.TryAcquire(name, limit)
+	if !ok {
+		return nil, true
+	}
+	return rel, false
+}
+
+// busyAttempt records a target skipped because its provider was busy.
+func busyAttempt(aliasID int64, t store.Target) Attempt {
+	at := Attempt{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, UpstreamModel: t.UpstreamModel,
+		Result: "busy", Error: "provider at its concurrency limit; tried the next target without queueing"}
+	if t.Alias != nil && t.Alias.ID != aliasID {
+		at.ViaAlias = t.Alias.Name
+	}
+	return at
+}
+
 func keySlot(p *Principal) (string, int) {
 	if p == nil || p.KeyID <= 0 {
 		return "", 0
@@ -210,15 +240,24 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 		eff := timeouts.Resolve(settings, t.Provider, ta)
 		prm := params.Parse(ta.Params)
 		// Provider slot: per attempt; queue time does not count towards max_duration.
-		name, limit := providerSlot(t.Provider)
-		relP, ge, gone := e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
-		if gone {
-			queuedOut()
-			return
+		relP, skip := e.tryProvider(t, eff, i == len(c.Alias.Targets)-1)
+		if skip {
+			rec.Attempts = append(rec.Attempts, busyAttempt(c.Alias.ID, t))
+			continue
 		}
-		if ge != nil {
-			fail(ge)
-			return
+		if relP == nil {
+			name, limit := providerSlot(t.Provider)
+			var ge *gwerr.Error
+			var gone bool
+			relP, ge, gone = e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
+			if gone {
+				queuedOut()
+				return
+			}
+			if ge != nil {
+				fail(ge)
+				return
+			}
 		}
 		if !started {
 			started = true

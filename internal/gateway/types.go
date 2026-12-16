@@ -103,7 +103,7 @@ type Attempt struct {
 	// ViaAlias names the alias the target belongs to when it was reached
 	// through another alias.
 	ViaAlias   string `json:"via_alias,omitempty"`
-	Result     string `json:"result"` // ok | connect_error | http_error | timeout | stream_error | cancelled | conversion_error
+	Result     string `json:"result"` // ok | connect_error | http_error | timeout | stream_error | cancelled | conversion_error | busy
 	Status     int    `json:"status,omitempty"`
 	Error      string `json:"error,omitempty"`
 	DurationMS int64  `json:"duration_ms"`

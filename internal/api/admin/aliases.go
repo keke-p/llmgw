@@ -50,6 +50,7 @@ type effectiveJSON struct {
 	IdleTimeout           valueJSON `json:"idle_timeout"`
 	MaxDuration           valueJSON `json:"max_duration"`
 	FallbackOnTTFTTimeout bool      `json:"fallback_on_ttft_timeout"`
+	FallbackOnQueue       bool      `json:"fallback_on_queue"`
 }
 
 type aliasJSON struct {
@@ -62,6 +63,7 @@ type aliasJSON struct {
 	IdleTimeoutMS         *int64          `json:"idle_timeout_ms"`
 	MaxDurationMS         *int64          `json:"max_duration_ms"`
 	FallbackOnTTFTTimeout *bool           `json:"fallback_on_ttft_timeout"`
+	FallbackOnQueue       *bool           `json:"fallback_on_queue"`
 	Params                json.RawMessage `json:"params"`
 	ModelInfo             store.ModelInfo `json:"model_info"`
 	Effective             []effectiveJSON `json:"effective"`
@@ -71,7 +73,7 @@ type aliasJSON struct {
 func (a *API) aliasToJSON(ctx context.Context, al *store.Alias, s store.Settings) aliasJSON {
 	j := aliasJSON{ID: al.ID, Name: al.Name, Description: al.Description, Enabled: al.Enabled,
 		Targets: []targetJSON{}, TTFTTimeoutMS: msOrNil(al.TTFTTimeout), IdleTimeoutMS: msOrNil(al.IdleTimeout),
-		MaxDurationMS: msOrNil(al.MaxDuration), FallbackOnTTFTTimeout: al.FallbackOnTTFTTimeout,
+		MaxDurationMS: msOrNil(al.MaxDuration), FallbackOnTTFTTimeout: al.FallbackOnTTFTTimeout, FallbackOnQueue: al.FallbackOnQueue,
 		Params: al.Params, ModelInfo: al.ModelInfo, Effective: []effectiveJSON{}, CreatedAt: al.CreatedAt.UTC()}
 	if len(j.Params) == 0 {
 		j.Params = json.RawMessage("{}")
@@ -94,7 +96,8 @@ func (a *API) aliasToJSON(ctx context.Context, al *store.Alias, s store.Settings
 		ej := effectiveJSON{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, ProviderEnabled: t.Provider.Enabled,
 			UpstreamModel:  t.UpstreamModel,
 			ConnectTimeout: val(e.Connect), QueueTimeout: val(e.Queue), TTFTTimeout: val(e.TTFT),
-			IdleTimeout: val(e.Idle), MaxDuration: val(e.MaxDuration), FallbackOnTTFTTimeout: e.FallbackOnTTFT}
+			IdleTimeout: val(e.Idle), MaxDuration: val(e.MaxDuration), FallbackOnTTFTTimeout: e.FallbackOnTTFT,
+			FallbackOnQueue: e.FallbackOnQueue}
 		if t.Alias != nil && t.Alias.ID != al.ID {
 			ej.ViaAlias = t.Alias.Name
 		}
@@ -139,7 +142,7 @@ func (a *API) getAlias(w http.ResponseWriter, r *http.Request, _ *actor) {
 
 var aliasFields = map[string]bool{
 	"name": true, "description": true, "enabled": true, "targets": true, "ttft_timeout_ms": true,
-	"idle_timeout_ms": true, "max_duration_ms": true, "fallback_on_ttft_timeout": true, "params": true,
+	"idle_timeout_ms": true, "max_duration_ms": true, "fallback_on_ttft_timeout": true, "fallback_on_queue": true, "params": true,
 	"model_info": true,
 }
 
@@ -269,6 +272,16 @@ func (a *API) applyAliasInput(r *http.Request, al *store.Alias, raw map[string]j
 				return false, nil, errors.New("fallback_on_ttft_timeout must be a boolean or null")
 			}
 			al.FallbackOnTTFTTimeout = &b
+		case "fallback_on_queue":
+			if isNull(v) {
+				al.FallbackOnQueue = nil
+				break
+			}
+			var b bool
+			if json.Unmarshal(v, &b) != nil {
+				return false, nil, errors.New("fallback_on_queue must be a boolean or null")
+			}
+			al.FallbackOnQueue = &b
 		case "params":
 			p, err := ValidateParams(v)
 			if err != nil {

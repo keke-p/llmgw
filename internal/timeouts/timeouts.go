@@ -29,7 +29,10 @@ type Effective struct {
 	Idle           Value
 	MaxDuration    Value
 	FallbackOnTTFT bool
-	Keepalive      time.Duration
+	// FallbackOnQueue skips a target whose provider has no free concurrency
+	// slot instead of queueing (alias setting; off by default).
+	FallbackOnQueue bool
+	Keepalive       time.Duration
 }
 
 func pick(global time.Duration, layers ...layer) Value {
@@ -67,6 +70,9 @@ func Resolve(s store.Settings, p *store.Provider, a *store.Alias) Effective {
 	}
 	if a != nil && a.FallbackOnTTFTTimeout != nil {
 		e.FallbackOnTTFT = *a.FallbackOnTTFTTimeout
+	}
+	if a != nil && a.FallbackOnQueue != nil {
+		e.FallbackOnQueue = *a.FallbackOnQueue
 	}
 	return e
 }

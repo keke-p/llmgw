@@ -851,7 +851,7 @@ async function runMediaTest(kind, alias, out) {
 
 async function editAlias(a, providers, allAliases = []) {
   const isNew = !a;
-  a = a || { name: '', description: '', enabled: true, targets: [], params: {}, model_info: {}, fallback_on_ttft_timeout: null, effective: [] };
+  a = a || { name: '', description: '', enabled: true, targets: [], params: {}, model_info: {}, fallback_on_ttft_timeout: null, fallback_on_queue: null, effective: [] };
   const name = h('input', { value: a.name, class: 'mono', placeholder: '例: qwen3-coder / claude-sonnet-4-5' });
   const desc = h('input', { value: a.description });
   const enabled = h('input', { type: 'checkbox', checked: a.enabled });
@@ -899,13 +899,16 @@ async function editAlias(a, providers, allAliases = []) {
   });
   const fb = h('select', {}, [['', '継承'], ['true', 'する'], ['false', 'しない']].map(([v, l]) =>
     h('option', { value: v, selected: String(a.fallback_on_ttft_timeout ?? '') === v ? 'selected' : null }, l)));
-  const effTable = a.effective.length ? h('table', {}, h('thead', {}, h('tr', {}, ['ターゲット', '接続', 'キュー', 'TTFT', '無通信', '全体', 'TTFT時FB'].map((t) => h('th', {}, t)))),
+  const fbQueue = h('select', {}, [['', '継承（しない）'], ['true', 'する'], ['false', 'しない']].map(([v, l]) =>
+    h('option', { value: v, selected: String(a.fallback_on_queue ?? '') === v ? 'selected' : null }, l)));
+  const effTable = a.effective.length ? h('table', {}, h('thead', {}, h('tr', {}, ['ターゲット', '接続', 'キュー', 'TTFT', '無通信', '全体', 'TTFT時FB', 'キュー時FB'].map((t) => h('th', {}, t)))),
     h('tbody', {}, a.effective.map((e) => h('tr', {}, h('td', {}, e.provider_name, ' → ', h('span', { class: 'mono' }, e.upstream_model),
         e.provider_enabled ? null : [' ', badge('無効', 'warn')],
         e.via_alias ? h('div', { class: 'muted small' }, `エイリアス ${e.via_alias} 経由`) : null),
       ['connect_timeout', 'queue_timeout', 'ttft_timeout', 'idle_timeout', 'max_duration'].map((k) =>
         h('td', { class: 'small' }, fmtDur(e[k].ms), h('div', { class: 'muted' }, srcLabel[e[k].source] || e[k].source))),
-      h('td', {}, e.fallback_on_ttft_timeout ? 'する' : 'しない'))))) : h('p', { class: 'muted small' }, '保存後に実効値が表示されます');
+      h('td', {}, e.fallback_on_ttft_timeout ? 'する' : 'しない'),
+      h('td', {}, e.fallback_on_queue ? 'する' : 'しない'))))) : h('p', { class: 'muted small' }, '保存後に実効値が表示されます');
   const params = a.params || {};
   // Frequently used parameters have their own controls: think and num_ctx are
   // overrides, temperature is a default. Values the controls can show are
@@ -956,7 +959,9 @@ async function editAlias(a, providers, allAliases = []) {
     h('h2', {}, 'ターゲット（上から順に試行。接続失敗・応答開始前の5xxで次へフォールバック）'),
     list, h('button', { class: 'small', onclick: () => addRow(null) }, '+ ターゲットを追加'),
     h('h2', {}, 'タイムアウト'),
-    h('div', { class: 'grid2' }, toEls, field('TTFTタイムアウト時にフォールバック', fb)),
+    h('div', { class: 'grid2' }, toEls, field('TTFTタイムアウト時にフォールバック', fb),
+      field('キュー待ちになるならフォールバック', fbQueue,
+        'する: プロバイダが同時実行上限に達していたら、待たずに次のターゲットへ進みます（最後のターゲットでは通常どおり待ちます）。継承: 参照先エイリアスのターゲットはそのエイリアスの設定に従い、それ以外はしない')),
     h('h2', {}, '実効値（試行する上流の順。どこから継承したか）'), effTable,
     h('h2', {}, 'パラメータ上書き'),
     h('div', { class: 'grid2' },
@@ -1000,7 +1005,8 @@ async function editAlias(a, providers, allAliases = []) {
       targets: [...list.children].map((r) => r.getValue()),
       ttft_timeout_ms: secToMs(to.ttft_timeout_ms.value), idle_timeout_ms: secToMs(to.idle_timeout_ms.value),
       max_duration_ms: secToMs(to.max_duration_ms.value),
-      fallback_on_ttft_timeout: fb.value === '' ? null : fb.value === 'true', params: p,
+      fallback_on_ttft_timeout: fb.value === '' ? null : fb.value === 'true',
+      fallback_on_queue: fbQueue.value === '' ? null : fbQueue.value === 'true', params: p,
       model_info: { context_length: parseTokens(miCtx.value, 'モデル情報のコンテキスト長'),
         tools: triValue(miTools), vision: triValue(miVision), pdf: triValue(miPdf) } };
   };
@@ -1258,7 +1264,7 @@ async function showLog(id) {
   ];
   const attempts = (l.attempts || []).length ? h('table', {}, h('thead', {}, h('tr', {}, ['#', 'プロバイダ', 'モデル', '結果', 'ステータス', '所要', 'エラー'].map((t) => h('th', {}, t)))),
     h('tbody', {}, l.attempts.map((a, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, a.provider, a.via_alias ? h('div', { class: 'muted small' }, `${a.via_alias} 経由`) : null), h('td', { class: 'mono small' }, a.upstream_model),
-      h('td', {}, badge(a.result, a.result === 'ok' ? 'ok' : 'err')), h('td', {}, a.status || '—'), h('td', {}, fmtMs(a.duration_ms)),
+      h('td', {}, badge(a.result, a.result === 'ok' ? 'ok' : a.result === 'busy' ? 'warn' : 'err')), h('td', {}, a.status || '—'), h('td', {}, fmtMs(a.duration_ms)),
       h('td', { class: 'small' }, a.error || ''))))) : h('p', { class: 'muted' }, 'なし');
   await modal(`ログ #${l.id}`, h('div', {},
     h('dl', { class: 'kv' }, kv.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),

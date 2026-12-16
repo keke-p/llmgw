@@ -108,3 +108,43 @@ func TestCancelAndLimitChange(t *testing.T) {
 		t.Error("limit 0 must be unlimited")
 	}
 }
+
+func TestTryAcquire(t *testing.T) {
+	r := NewRegistry(clock.NewFake())
+	ctx := context.Background()
+	if rel, ok := r.TryAcquire("p", 0); !ok || rel == nil {
+		t.Fatal("no limit must always succeed")
+	}
+	rel1, ok := r.TryAcquire("p", 1)
+	if !ok {
+		t.Fatal("free slot must be taken")
+	}
+	if _, ok := r.TryAcquire("p", 1); ok {
+		t.Fatal("busy slot must not be taken")
+	}
+	// A queued waiter keeps priority over TryAcquire (FIFO).
+	got := make(chan func(), 1)
+	go func() {
+		rel, err := r.Acquire(ctx, "p", 1, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- rel
+	}()
+	waitFor(t, func() bool { _, w := r.Stats("p"); return w == 1 })
+	rel1()
+	rel2 := <-got
+	if _, ok := r.TryAcquire("p", 1); ok {
+		t.Fatal("slot handed to the waiter must not be taken")
+	}
+	rel2()
+	rel3, ok := r.TryAcquire("p", 1)
+	if !ok {
+		t.Fatal("slot must be free again")
+	}
+	rel3()
+	rel3() // release is idempotent
+	if inUse, waiting := r.Stats("p"); inUse != 0 || waiting != 0 {
+		t.Errorf("stats = %d/%d", inUse, waiting)
+	}
+}

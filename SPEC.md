@@ -156,6 +156,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
 - フォールバック対象は「接続失敗（`connect_timeout` 含む）」と「応答開始前の 5xx」のみ
 - `ttft_timeout` 超過はデフォルトでフォールバック対象外（別の上流でもモデルロードからやり直しになり待ち時間が倍増するため）。エイリアス設定 `fallback_on_ttft_timeout`（デフォルト false）で有効化できる
 - フォールバック時も `max_duration` は最初の試行開始時点から通算する
+- プロバイダの同時実行上限によるキュー待ちは、デフォルトではフォールバック対象外（待つ）。エイリアス設定 `fallback_on_queue`（デフォルト false）で、空き枠のないプロバイダのターゲットを待たずに飛ばして次へ進む。最後のターゲットでは通常どおり待つ。飛ばした試行は `attempts` に `busy` として記録する
 
 #### タイムアウト時のエラー応答
 - 応答開始前：504（`queue_timeout` は 503 + `Retry-After`）を受信形式のエラー形式で返す
@@ -188,7 +189,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
   - 自分自身や循環する参照は保存時に拒否する。参照されているエイリアスは削除できない。無効な参照先エイリアスは展開しない
   - キーの許可エイリアスは、呼び出したエイリアスについてのみ判定する
   - 先頭ターゲットが接続失敗・応答開始前の 5xx の場合、次の priority にフォールバック（ストリーム開始後のフォールバックはしない。条件の詳細は 3.7）
-- **タイムアウト設定**：`ttft_timeout`, `idle_timeout`, `max_duration`, `fallback_on_ttft_timeout`（いずれも未設定ならプロバイダ／全体デフォルトを継承）
+- **タイムアウト設定**：`ttft_timeout`, `idle_timeout`, `max_duration`, `fallback_on_ttft_timeout`, `fallback_on_queue`（いずれも未設定ならプロバイダ／全体デフォルトを継承）
 - **パラメータ上書き**（JSON）：受信形式に関係なく、内部共通形式の段階で適用する
   - `defaults`：クライアントが指定しなかった場合のみ適用（例：`temperature`）
   - `overrides`：常に強制適用（例：Ollama の `num_ctx`、`keep_alive`、`max_tokens` 上限）

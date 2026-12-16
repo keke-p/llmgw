@@ -82,6 +82,19 @@ func (s *Semaphore) Acquire(ctx context.Context, c clock.Clock, limit int, timeo
 	return err
 }
 
+// TryAcquire takes a slot only if one is free right now and nobody is
+// waiting (FIFO order is kept), without waiting.
+func (s *Semaphore) TryAcquire(limit int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setLimitLocked(limit)
+	if s.inUse < s.limit && len(s.waiters) == 0 {
+		s.inUse++
+		return true
+	}
+	return false
+}
+
 // Release frees a slot, handing it to the oldest waiter if possible.
 func (s *Semaphore) Release() {
 	s.mu.Lock()
@@ -133,6 +146,21 @@ func (r *Registry) Acquire(ctx context.Context, name string, limit int, timeout 
 	}
 	var once sync.Once
 	return func() { once.Do(s.Release) }, nil
+}
+
+// TryAcquire takes a slot of the named semaphore only if one is free now.
+// It returns ok=false (and no release func) when the caller would have to
+// queue. A limit <= 0 means unlimited.
+func (r *Registry) TryAcquire(name string, limit int) (release func(), ok bool) {
+	if limit <= 0 {
+		return func() {}, true
+	}
+	s := r.get(name)
+	if !s.TryAcquire(limit) {
+		return nil, false
+	}
+	var once sync.Once
+	return func() { once.Do(s.Release) }, true
 }
 
 // Stats returns (in use, waiting) for a named semaphore.

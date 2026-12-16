@@ -62,9 +62,12 @@ type Alias struct {
 	IdleTimeout           *time.Duration
 	MaxDuration           *time.Duration
 	FallbackOnTTFTTimeout *bool
-	Params                json.RawMessage
-	ModelInfo             ModelInfo // manual metadata overrides for the client model lists
-	CreatedAt             time.Time
+	// FallbackOnQueue: when a target's provider is at its concurrency limit,
+	// try the next target at once instead of queueing (nil = off).
+	FallbackOnQueue *bool
+	Params          json.RawMessage
+	ModelInfo       ModelInfo // manual metadata overrides for the client model lists
+	CreatedAt       time.Time
 	// Targets are ordered by priority. Only targets whose provider is enabled
 	// are included by ResolveAlias.
 	Targets []Target
@@ -158,7 +161,7 @@ func CandidateNames(name string) []string {
 }
 
 const aliasCols = `id, name, enabled, description, ttft_timeout_ms, idle_timeout_ms,
-	max_duration_ms, fallback_on_ttft_timeout, params_json, model_info_json, created_at`
+	max_duration_ms, fallback_on_ttft_timeout, fallback_on_queue, params_json, model_info_json, created_at`
 
 // maxAliasDepth bounds alias-to-alias expansion (cycles are also rejected
 // when saving, and skipped here).
@@ -255,6 +258,9 @@ func MergeAlias(outer, inner *Alias) *Alias {
 	if outer.FallbackOnTTFTTimeout != nil {
 		m.FallbackOnTTFTTimeout = outer.FallbackOnTTFTTimeout
 	}
+	if outer.FallbackOnQueue != nil {
+		m.FallbackOnQueue = outer.FallbackOnQueue
+	}
 	m.Params = prm.Merge(outer.Params, inner.Params)
 	if outer.ModelInfo.ContextLength != nil {
 		m.ModelInfo.ContextLength = outer.ModelInfo.ContextLength
@@ -302,12 +308,13 @@ func scanAlias(r scanner) (*Alias, error) {
 		enabled          int
 		ttft, idle, maxd sql.NullInt64
 		fallback         sql.NullInt64
+		fallbackQueue    sql.NullInt64
 		params           string
 		modelInfo        string
 		createdAt        int64
 	)
 	if err := r.Scan(&a.ID, &a.Name, &enabled, &a.Description, &ttft, &idle, &maxd,
-		&fallback, &params, &modelInfo, &createdAt); err != nil {
+		&fallback, &fallbackQueue, &params, &modelInfo, &createdAt); err != nil {
 		return nil, err
 	}
 	a.Enabled = enabled != 0
@@ -317,6 +324,10 @@ func scanAlias(r scanner) (*Alias, error) {
 	if fallback.Valid {
 		b := fallback.Int64 != 0
 		a.FallbackOnTTFTTimeout = &b
+	}
+	if fallbackQueue.Valid {
+		b := fallbackQueue.Int64 != 0
+		a.FallbackOnQueue = &b
 	}
 	a.Params = json.RawMessage(params)
 	_ = json.Unmarshal([]byte(modelInfo), &a.ModelInfo) // invalid JSON = no overrides
