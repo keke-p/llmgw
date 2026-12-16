@@ -715,6 +715,27 @@ route('aliases', async () => {
       h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 4, class: 'muted' }, 'エイリアスがありません')))));
 });
 
+// Token counts accept k / m suffixes (binary: 1k = 1024, 1m = 1048576), as
+// context lengths are usually quoted that way (128k = 131072).
+const tokenUnits = { '': 1, k: 1024, m: 1024 * 1024 };
+// parseTokens returns null for an empty input and throws when it is invalid.
+function parseTokens(text, label) {
+  const t = text.trim().replace(/[,_\s]/g, '').toLowerCase();
+  if (!t) return null;
+  const m = /^(\d+(?:\.\d+)?)([km]?)$/.exec(t);
+  // A fraction needs a suffix (1.5k); a bare count must be whole.
+  const n = m && (m[2] || !m[1].includes('.')) ? Math.round(parseFloat(m[1]) * tokenUnits[m[2]]) : NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`${label}は正の整数か、1k・128k・1m のような形で指定してください`);
+  return n;
+}
+// fmtTokens shows a count with the largest suffix that divides it exactly.
+function fmtTokens(n) {
+  if (typeof n !== 'number') return '';
+  for (const u of ['m', 'k']) if (n % tokenUnits[u] === 0) return n / tokenUnits[u] + u;
+  return String(n);
+}
+const tokenHint = '1k = 1024、1m = 1048576（例: 32k、128k、1m）。';
+
 function jsonArea(value, rows = 4) {
   const ta = h('textarea', { rows }, value && Object.keys(value).length ? JSON.stringify(value, null, 2) : '');
   ta.getValue = () => {
@@ -903,13 +924,13 @@ async function editAlias(a, providers, allAliases = []) {
   const overrides = jsonArea(ovr);
   const thinkSel = h('select', {}, thinkChoices.map(([v, l]) =>
     h('option', { value: v, selected: thinkCur === v ? 'selected' : null }, l)));
-  const numCtx = h('input', { type: 'number', min: 1, step: 1, value: numCtxCur, placeholder: '既定（上流の設定どおり）' });
+  const numCtx = h('input', { class: 'mono', value: fmtTokens(numCtxCur), placeholder: '既定（上流の設定どおり）' });
   const temp = h('input', { type: 'number', min: 0, max: 2, step: 0.05, value: tempCur, placeholder: '既定（上流の設定どおり）' });
   const spMode = h('select', {}, [['', 'なし'], ['prepend', '先頭に追加'], ['replace', '置換']].map(([v, l]) =>
     h('option', { value: v, selected: ((params.system_prompt || {}).mode || '') === v ? 'selected' : null }, l)));
   const spText = h('textarea', { rows: 3 }, (params.system_prompt || {}).text || '');
   const mi = a.model_info || {};
-  const miCtx = h('input', { type: 'number', min: 1, step: 1, value: mi.context_length ?? '', placeholder: '自動' });
+  const miCtx = h('input', { class: 'mono', value: fmtTokens(mi.context_length), placeholder: '自動' });
   const triSelect = (v) => h('select', {}, [['', '自動'], ['true', 'あり'], ['false', 'なし']].map(([x, l]) =>
     h('option', { value: x, selected: String(v ?? '') === x ? 'selected' : null }, l)));
   const miTools = triSelect(mi.tools);
@@ -945,13 +966,13 @@ async function editAlias(a, providers, allAliases = []) {
       field('思考（think）', thinkSel,
         'クライアントの指定より優先します（overrides の think）。上流への渡し方: Ollama は think、OpenAI互換は reasoning_effort（オン=medium、オフ=none、強さ指定はその値）、Anthropic互換は thinking（強さは無視）。思考を止められないモデル（SubQ Savant など）でオフにすると上流が 400 を返します。対応する強さはモデルによります'),
       field('コンテキスト長（num_ctx）', numCtx,
-        'クライアントの指定より優先します（overrides の num_ctx）。Ollama 用で、/api/v1/models・/v1/model/info で返すコンテキスト長にも使います。OpenAI互換の上流にもそのまま送られますが、多くは無視します'),
+        tokenHint + 'クライアントの指定より優先します（overrides の num_ctx）。Ollama 用で、/api/v1/models・/v1/model/info で返すコンテキスト長にも使います。OpenAI互換の上流にもそのまま送られますが、多くは無視します'),
       field('temperature', temp,
         'クライアントが指定しなければ使います（defaults の temperature）。強制したいときは overrides の JSON に書いてください。SubQ Savant など 1 以外を受け付けないモデルでは空欄のままにします')),
     h('div', { class: 'grid2' }, field('システムプロンプト', spMode), field('システムプロンプト本文', spText)),
     h('h2', {}, 'モデル情報（LM Studio互換の /api/v1/models・LiteLLM互換の /v1/model/info で返す値の上書き）'),
     h('div', { class: 'grid2' },
-      field('コンテキスト長（トークン）', miCtx, '空欄なら自動（Ollama: エイリアス／Modelfile の num_ctx → 実行中の値 → 学習時の最大長）'),
+      field('コンテキスト長（トークン）', miCtx, tokenHint + '空欄なら自動（Ollama: エイリアス／Modelfile の num_ctx → 実行中の値 → 学習時の最大長）'),
       field('ツール呼び出し', miTools, '自動: Ollama は capabilities、LM Studio は trained_for_tool_use から判定'),
       field('画像入力（vision）', miVision),
       field('PDF入力', miPdf, '上流から判定できないため、自動は「なし」。LiteLLM互換の /v1/model/info でのみ返す')),
@@ -965,11 +986,8 @@ async function editAlias(a, providers, allAliases = []) {
       const v = thinkSel.value;
       o = { ...(o || {}), think: v === 'true' ? true : v === 'false' ? false : v };
     }
-    if (numCtx.value.trim() !== '') {
-      const n = Number(numCtx.value);
-      if (!Number.isInteger(n) || n <= 0) throw new Error('コンテキスト長は正の整数で指定してください');
-      o = { ...(o || {}), num_ctx: n };
-    }
+    const n = parseTokens(numCtx.value, 'コンテキスト長（num_ctx）');
+    if (n !== null) o = { ...(o || {}), num_ctx: n };
     if (temp.value.trim() !== '') {
       const t = Number(temp.value);
       if (!Number.isFinite(t) || t < 0) throw new Error('temperature は 0 以上の数値で指定してください');
@@ -983,7 +1001,7 @@ async function editAlias(a, providers, allAliases = []) {
       ttft_timeout_ms: secToMs(to.ttft_timeout_ms.value), idle_timeout_ms: secToMs(to.idle_timeout_ms.value),
       max_duration_ms: secToMs(to.max_duration_ms.value),
       fallback_on_ttft_timeout: fb.value === '' ? null : fb.value === 'true', params: p,
-      model_info: { context_length: miCtx.value.trim() === '' ? null : parseInt(miCtx.value, 10),
+      model_info: { context_length: parseTokens(miCtx.value, 'モデル情報のコンテキスト長'),
         tools: triValue(miTools), vision: triValue(miVision), pdf: triValue(miPdf) } };
   };
   const res = await modal(isNew ? 'エイリアスを追加' : `エイリアスを編集: ${a.name}`, body, [
