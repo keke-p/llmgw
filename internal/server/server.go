@@ -150,6 +150,7 @@ func (s *Server) routes() {
 		HTTPClient:   s.engine.Client,
 		Dispatch:     s.dispatchAs,
 		BackupDir:    filepath.Dir(s.cfg.DBPath),
+		WebAuthnRPID: s.cfg.WebAuthnRPID,
 	}
 	ad.Register(s.mux)
 }

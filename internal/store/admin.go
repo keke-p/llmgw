@@ -39,11 +39,14 @@ type AdminInfo struct {
 	Username  string    `json:"username"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Passkeys is the number of registered passkeys.
+	Passkeys int `json:"passkeys"`
 }
 
 // ListAdmins returns all admin accounts ordered by id.
 func (s *Store) ListAdmins(ctx context.Context) ([]AdminInfo, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, created_at, updated_at FROM admins ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.username, a.created_at, a.updated_at,
+		(SELECT COUNT(*) FROM admin_passkeys p WHERE p.admin_id = a.id) FROM admins a ORDER BY a.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +55,7 @@ func (s *Store) ListAdmins(ctx context.Context) ([]AdminInfo, error) {
 	for rows.Next() {
 		var a AdminInfo
 		var created, updated int64
-		if err := rows.Scan(&a.ID, &a.Username, &created, &updated); err != nil {
+		if err := rows.Scan(&a.ID, &a.Username, &created, &updated, &a.Passkeys); err != nil {
 			return nil, err
 		}
 		a.CreatedAt, a.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()

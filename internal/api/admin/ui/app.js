@@ -143,6 +143,88 @@ async function render() {
   }
 }
 
+// --------------------------------------------------------------- passkeys
+
+const passkeySupported = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+function b64uEncode(buf) {
+  const bytes = new Uint8Array(buf); let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64uDecode(str) {
+  const s = atob(str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+// passkeyError turns a WebAuthn DOMException into a message (null when the
+// user simply cancelled).
+function passkeyError(e) {
+  if (e && e.name === 'NotAllowedError') return null;
+  if (e && e.name === 'InvalidStateError') return 'このパスキーはすでに登録されています';
+  if (e && e.name === 'SecurityError') return 'このアドレスではパスキーを使えません（HTTPS とドメイン名、または localhost が必要です）';
+  return (e && e.message) || String(e);
+}
+
+async function passkeyLogin() {
+  const { publicKey: o } = await api('POST', '/login/passkey/begin');
+  const cred = await navigator.credentials.get({ publicKey: {
+    challenge: b64uDecode(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification,
+    allowCredentials: o.allowCredentials.map((c) => ({ type: c.type, id: b64uDecode(c.id) })) } });
+  const r = cred.response;
+  return api('POST', '/login/passkey/finish', {
+    id: b64uEncode(cred.rawId), client_data_json: b64uEncode(r.clientDataJSON),
+    authenticator_data: b64uEncode(r.authenticatorData), signature: b64uEncode(r.signature),
+    user_handle: r.userHandle ? b64uEncode(r.userHandle) : '' });
+}
+
+async function registerPasskey(name) {
+  const { publicKey: o } = await api('POST', '/passkeys/register/begin');
+  const cred = await navigator.credentials.create({ publicKey: {
+    ...o, challenge: b64uDecode(o.challenge), user: { ...o.user, id: b64uDecode(o.user.id) },
+    excludeCredentials: o.excludeCredentials.map((c) => ({ type: c.type, id: b64uDecode(c.id) })) } });
+  const r = cred.response;
+  const pk = r.getPublicKey ? r.getPublicKey() : null;
+  if (!pk || !r.getAuthenticatorData) throw new Error('このブラウザはパスキーの登録に対応していません');
+  return api('POST', '/passkeys/register/finish', { name, credential: {
+    id: b64uEncode(cred.rawId), client_data_json: b64uEncode(r.clientDataJSON),
+    authenticator_data: b64uEncode(r.getAuthenticatorData()), public_key: b64uEncode(pk),
+    public_key_algorithm: r.getPublicKeyAlgorithm(), transports: r.getTransports ? r.getTransports() : [] } });
+}
+
+function passkeyPanel() {
+  const panel = h('div', { class: 'panel' });
+  const load = async () => {
+    const res = await api('GET', '/passkeys');
+    const name = h('input', { placeholder: '例: MacBook / iPhone', maxlength: 64, autocomplete: 'off' });
+    const add = h('button', { disabled: !passkeySupported(), onclick: async () => {
+      add.disabled = true;
+      try {
+        await registerPasskey(name.value.trim());
+        toast('パスキーを登録しました'); await load();
+      } catch (e) {
+        const msg = passkeyError(e); if (msg) toast(msg, true);
+      } finally { add.disabled = false; }
+    } }, '+ パスキーを登録');
+    const rows = res.data.map((p) => h('tr', {},
+      h('td', {}, h('strong', {}, p.name), p.backup_eligible ? [' ', badge(p.backed_up ? '同期' : '同期可', 'ok')] : null),
+      h('td', { class: 'small mono' }, p.rp_id),
+      h('td', { class: 'small' }, fmtTime(p.created_at)),
+      h('td', { class: 'small' }, fmtTime(p.last_used_at)),
+      h('td', { class: 'actions' }, h('button', { class: 'small danger', onclick: async () => {
+        if (await confirmDialog(`パスキー「${p.name}」を削除します。端末側のパスキーは残るので、不要なら端末の設定からも削除してください。`, '削除')) {
+          await guard(() => api('DELETE', `/passkeys/${p.id}`)); await load();
+        } } }, '削除'))));
+    panel.replaceChildren(h('h2', { class: 'mt0' }, 'パスキー'),
+      h('p', { class: 'muted small' }, 'パスキーを登録すると、ログイン画面の「パスキーでログイン」からパスワードなしでログインできます。',
+        `パスキーはこのアドレスのホスト（${res.rp_id}）に結び付きます。HTTPS とドメイン名（または localhost）が必要です。`),
+      passkeySupported() ? null : h('p', { class: 'err-text small' }, 'このブラウザ（またはこのアドレス）ではパスキーを使えません。'),
+      res.data.length ? h('table', {}, h('thead', {}, h('tr', {}, ['名前', 'RP ID', '登録', '最終使用', ''].map((t) => h('th', {}, t)))),
+        h('tbody', {}, rows)) : h('p', { class: 'muted' }, '登録されたパスキーはありません。'),
+      h('div', { class: 'row passkey-add mt12' }, field('名前（任意）', name), add));
+  };
+  guard(load);
+  return panel;
+}
+
 // ------------------------------------------------------------------ login
 
 function showLogin() {
@@ -157,7 +239,12 @@ function showLogin() {
       setSession(s); render();
     } catch (ex) { err.textContent = ex.message; }
   } }, h('h1', {}, 'llmgw'), field('ユーザー名', user), field('パスワード', pass), err,
-  h('button', { class: 'primary', type: 'submit' }, 'ログイン'));
+  h('button', { class: 'primary', type: 'submit' }, 'ログイン'),
+  passkeySupported() ? h('button', { type: 'button', class: 'mt8', onclick: async () => {
+    err.textContent = '';
+    try { setSession(await passkeyLogin()); render(); }
+    catch (ex) { const msg = passkeyError(ex); if (msg) err.textContent = msg; }
+  } }, 'パスキーでログイン') : null);
   document.getElementById('main').replaceChildren(form);
   user.focus();
 }
@@ -1425,7 +1512,8 @@ route('settings', async () => {
   const backup = h('div', { class: 'panel' }, h('h2', { class: 'mt0' }, 'バックアップ'),
     h('p', { class: 'muted small' }, '稼働中のまま、データベース全体（設定・キー・ログ）の一貫したコピーをダウンロードします。CLI では llmgw backup <path>。'),
     h('a', { class: 'btn', href: '/admin/api/backup' }, 'バックアップをダウンロード'));
-  return h('div', {}, h('h1', {}, '設定', h('span', { class: 'spacer' }), save), sections, backup, pw);
+  return h('div', {}, h('h1', {}, '設定', h('span', { class: 'spacer' }), save), sections, backup, pw,
+    state.mode === 'session' ? passkeyPanel() : null);
 });
 
 // ----------------------------------------------------------------- admins
@@ -1469,9 +1557,14 @@ route('admins', async () => {
       h('td', {}, h('strong', {}, u.username), self ? [' ', badge('自分', 'ok')] : null),
       h('td', { class: 'small' }, fmtTime(u.created_at)),
       h('td', { class: 'small' }, fmtTime(u.updated_at)),
+      h('td', {}, u.passkeys || '—'),
       h('td', { class: 'actions' },
-        self ? h('a', { href: '#/settings', class: 'small' }, 'パスワード変更は設定から') : [
+        self ? h('a', { href: '#/settings', class: 'small' }, 'パスワード・パスキーは設定から') : [
           h('button', { class: 'small', onclick: () => resetAdminPassword(u) }, 'パスワード再設定'), ' ',
+          u.passkeys ? [h('button', { class: 'small', onclick: async () => {
+            if (await confirmDialog(`「${u.username}」のパスキー ${u.passkeys} 件をすべて削除し、ログイン中のセッションも無効にします。`, '削除')) {
+              await guard(() => api('DELETE', `/admins/${u.id}/passkeys`)); render();
+            } } }, 'パスキー削除'), ' '] : null,
           h('button', { class: 'small danger', disabled: only, title: only ? '最後の管理者は削除できません' : null, onclick: async () => {
             if (await confirmDialog(`管理者「${u.username}」を削除します。元に戻せません。`, '削除')) {
               await guard(() => api('DELETE', `/admins/${u.id}`)); render();
@@ -1480,7 +1573,7 @@ route('admins', async () => {
   return h('div', {},
     h('h1', {}, '管理者', h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: addAdmin }, '+ 管理者を追加')),
     h('p', { class: 'muted small' }, '管理者はすべて同じ権限を持ちます。自分自身と最後の1人は削除できません。'),
-    h('table', {}, h('thead', {}, h('tr', {}, ['ユーザー名', '作成', '更新', ''].map((t) => h('th', {}, t)))),
+    h('table', {}, h('thead', {}, h('tr', {}, ['ユーザー名', '作成', '更新', 'パスキー', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows)));
 });
 

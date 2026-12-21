@@ -50,6 +50,11 @@ type Config struct {
 	// CookieSecure controls the Secure attribute of the admin session cookie
 	// (LLMGW_COOKIE_SECURE). Defaults to true; set to false for plain-HTTP local use.
 	CookieSecure bool
+	// WebAuthnRPID is the relying party ID for admin passkeys
+	// (LLMGW_WEBAUTHN_RP_ID). Empty means the host name the admin UI is opened
+	// with. Set it when a proxy rewrites Host, or to share passkeys across
+	// subdomains (e.g. "example.com").
+	WebAuthnRPID string
 }
 
 // Load reads configuration from the environment.
@@ -63,6 +68,7 @@ func load(getenv func(string) string) (*Config, error) {
 		DBPath:            envOr(getenv, "LLMGW_DB_PATH", "data/llmgw.db"),
 		AdminPassword:     getenv("LLMGW_ADMIN_PASSWORD"),
 		AdminTrustHeader:  strings.TrimSpace(getenv("LLMGW_ADMIN_TRUST_HEADER")),
+		WebAuthnRPID:      strings.ToLower(strings.TrimSpace(getenv("LLMGW_WEBAUTHN_RP_ID"))),
 		LogLevel:          strings.ToLower(envOr(getenv, "LLMGW_LOG_LEVEL", "info")),
 		ReadTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 10 * time.Second,

@@ -112,3 +112,7 @@ progress { height: 8px; accent-color: var(--accent); }
 details { margin-top: 12px; }
 details summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 h1 a { text-decoration: none; }
+/* passkeys */
+.login > button { width: 100%; }
+.passkey-add { align-items: flex-end; }
+.passkey-add label.field { margin-bottom: 0; min-width: 240px; }

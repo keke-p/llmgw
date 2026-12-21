@@ -77,6 +77,11 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 | `GET /admins`、`POST /admins` `{username, password}` | 管理者の一覧と追加。ユーザー名は空白を含まない64文字以内、パスワードは12文字以上。同名は 409 |
 | `DELETE /admins/{id}` | 管理者の削除（初期管理者 `admin` も削除できる）。自分自身は 400、最後の1人は 409 |
 | `POST /admins/{id}/password` `{new_password}` | 他の管理者のパスワード再設定。その管理者のセッションはすべて無効になる。自分のパスワードは `POST /password` で変更する |
+| `POST /login/passkey/begin`、`POST /login/passkey/finish` `{id, client_data_json, authenticator_data, signature, user_handle}` | パスキーでのログイン。`begin` は `navigator.credentials.get()` に渡す `publicKey`（バイナリは base64url）を返す。`finish` は `POST /login` と同じ応答。失敗は `POST /login` と同じレート制限に数える |
+| `GET /passkeys` | 自分のパスキーの一覧と、この管理画面の RP ID |
+| `POST /passkeys/register/begin`、`POST /passkeys/register/finish` `{name, credential: {id, client_data_json, authenticator_data, public_key, public_key_algorithm, transports}}` | パスキーの登録。`begin` は `navigator.credentials.create()` に渡す `publicKey` を返す。`public_key` は `getPublicKey()`（SPKI）、`authenticator_data` は `getAuthenticatorData()` の値。対応アルゴリズムは ES256・EdDSA・RS256。同じパスキーの二重登録は 409 |
+| `DELETE /passkeys/{id}` | 自分のパスキーの削除 |
+| `DELETE /admins/{id}/passkeys` | 他の管理者のパスキーをすべて削除し、その管理者のセッションも無効にする（端末紛失時用）。`{deleted}` を返す |
 | `GET/POST /keys`、`GET/PATCH/DELETE /keys/{id}` | キー。平文は作成時の応答でだけ返す。編集できる項目：`name`、`allowed_aliases`、`expires_at`、`log_mode`、`max_concurrency`、`rpm_limit`、`nonstream_keepalive`、`status` |
 | `POST /keys/{id}/rotate` `{grace_minutes}` | 再発行（猶予0〜10080分） |
 | `POST /keys/{id}/disable`、`/enable` | 無効化と有効化 |

@@ -36,6 +36,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	a.registerUI(mux)
 	a.registerBackup(mux)
 	a.registerAdmins(mux)
+	a.registerPasskeys(mux)
 
 	// Unknown admin API paths return JSON 404.
 	mux.HandleFunc("/admin/api/", a.public(func(w http.ResponseWriter, r *http.Request) {

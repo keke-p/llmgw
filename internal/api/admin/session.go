@@ -54,8 +54,12 @@ type API struct {
 	Dispatch func(w http.ResponseWriter, r *http.Request, p *gateway.Principal, path string)
 	// BackupDir holds temporary backup files (the database directory).
 	BackupDir string
+	// WebAuthnRPID overrides the passkey relying party ID (default: the host
+	// name of the request).
+	WebAuthnRPID string
 
-	limiter loginLimiter
+	limiter    loginLimiter
+	ceremonies ceremonies
 }
 
 // actor is the authenticated administrator of a request.
@@ -256,15 +260,21 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if adm == nil || !ok {
 		a.limiter.fail(ip, now)
-		a.audit(r, req.Username, "login.failure", "admin", "", nil)
+		a.audit(r, req.Username, "login.failure", "admin", "", map[string]any{"method": "password"})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
 	a.limiter.reset(ip)
+	a.startSession(w, r, adm.ID, adm.Username, map[string]any{"method": "password"})
+}
 
+// startSession creates a session for an authenticated admin, sets the cookie
+// and answers with the session (password and passkey login).
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, adminID int64, username string, detail map[string]any) {
+	now := a.Clock.Now()
 	token := auth.RandomToken(32)
 	exp := now.Add(a.sessionTTL())
-	sess := &store.Session{ID: auth.SHA256Hex(token), AdminID: adm.ID, CSRFToken: auth.RandomToken(32),
+	sess := &store.Session{ID: auth.SHA256Hex(token), AdminID: adminID, CSRFToken: auth.RandomToken(32),
 		ExpiresAt: exp, LastSeenAt: now}
 	if err := a.Store.CreateSession(r.Context(), sess); err != nil {
 		a.Log.Error("create session", "err", err)
@@ -273,8 +283,8 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.DeleteExpiredSessions(r.Context(), now)
 	a.setCookie(w, token, exp)
-	a.audit(r, adm.Username, "login.success", "admin", "", nil)
-	writeJSON(w, http.StatusOK, sessionResponse{Username: adm.Username, CSRFToken: sess.CSRFToken, ExpiresAt: &exp, Mode: "session"})
+	a.audit(r, username, "login.success", "admin", "", detail)
+	writeJSON(w, http.StatusOK, sessionResponse{Username: username, CSRFToken: sess.CSRFToken, ExpiresAt: &exp, Mode: "session"})
 }
 
 func (a *API) logout(w http.ResponseWriter, r *http.Request, act *actor) {

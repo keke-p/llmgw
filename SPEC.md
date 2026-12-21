@@ -225,6 +225,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
 
 - パス：`/admin`（公開APIと同一ポート、パスで分離）
 - 認証：パスワードログイン → HttpOnly / Secure / SameSite=Strict の Cookie セッション。CSRF対策。ログイン試行のレート制限
+- パスキー（WebAuthn）でもログインできる。設定画面から自分のパスキーを登録・削除し、ログイン画面ではユーザー名を入れずにパスキーを選ぶ（discoverable credential、ユーザー検証必須）。パスワードログインはそのまま残す。RP ID は管理画面を開いたホスト名（`LLMGW_WEBAUTHN_RP_ID` で上書き可）。attestation は検証しない。他の管理者のパスキーは管理者画面から一括削除できる（端末紛失時用。その管理者のセッションも無効にする）
 - Traefik の forward auth 等で前段認証する運用も想定し、`LLMGW_ADMIN_TRUST_HEADER`（指定ヘッダがあれば認証済みとみなす）をオプションで用意。デフォルト無効
 - 画面一覧：
   1. **ダッシュボード**：プロバイダの稼働状態、直近エラー（統計グラフは不要）
