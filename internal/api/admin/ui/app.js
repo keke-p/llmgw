@@ -216,7 +216,7 @@ function passkeyPanel() {
     panel.replaceChildren(h('h2', { class: 'mt0' }, 'パスキー'),
       h('p', { class: 'muted small' }, 'パスキーを登録すると、ログイン画面の「パスキーでログイン」からパスワードなしでログインできます。',
         `パスキーはこのアドレスのホスト（${res.rp_id}）に結び付きます。HTTPS とドメイン名（または localhost）が必要です。`),
-      passkeySupported() ? null : h('p', { class: 'err-text small' }, 'このブラウザ（またはこのアドレス）ではパスキーを使えません。'),
+      passkeySupported() ? '' : h('p', { class: 'err-text small' }, 'このブラウザ（またはこのアドレス）ではパスキーを使えません。'),
       res.data.length ? h('table', {}, h('thead', {}, h('tr', {}, ['名前', 'RP ID', '登録', '最終使用', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, rows)) : h('p', { class: 'muted' }, '登録されたパスキーはありません。'),
       h('div', { class: 'row passkey-add mt12' }, field('名前（任意）', name), add));
@@ -1585,7 +1585,7 @@ route('audit', async () => {
   const load = async (before) => {
     const res = await api('GET', '/audit-logs?limit=100' + (before ? '&before_id=' + before : ''));
     rows = before ? rows.concat(res.data) : res.data;
-    const more = res.data.length === 100 ? h('button', { onclick: () => guard(() => load(rows[rows.length - 1].id)) }, 'さらに読み込む') : null;
+    const more = res.data.length === 100 ? h('button', { onclick: () => guard(() => load(rows[rows.length - 1].id)) }, 'さらに読み込む') : '';
     result.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['日時', '操作者', '操作', '対象', '詳細', 'IP'].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((e) => h('tr', {}, h('td', { class: 'small' }, fmtTime(e.created_at)), h('td', {}, e.actor),
         h('td', {}, badge(e.action, e.action.includes('failure') ? 'err' : '')), h('td', { class: 'small' }, e.target_type ? `${e.target_type} #${e.target_id || ''}` : '—'),
