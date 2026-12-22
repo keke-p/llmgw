@@ -421,6 +421,10 @@ func parseOpenAIStream(r io.Reader, emit func(*chat.Event) error, rawFmt chat.Fo
 		if t := bytes.TrimSpace(line); bytes.HasPrefix(t, []byte("data:")) {
 			payload := bytes.TrimSpace(t[len("data:"):])
 			if string(payload) == "[DONE]" {
+				if !finished {
+					// The generation was cut short; do not pass it off as complete.
+					return &StreamError{Message: "the stream ended without a finish_reason"}
+				}
 				return nil
 			}
 			var c oaChunk

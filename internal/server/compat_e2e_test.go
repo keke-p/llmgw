@@ -582,7 +582,7 @@ func TestReasoningReachesOpenAIUpstream(t *testing.T) {
 	}
 }
 
-// ---- retries ----
+// ---- incomplete streams and retries ----
 
 func TestTimeoutTellsClientNotToRetry(t *testing.T) {
 	for _, c := range []struct {
@@ -608,5 +608,20 @@ func TestTimeoutTellsClientNotToRetry(t *testing.T) {
 				t.Errorf("%d x-should-retry = %q", resp.StatusCode, resp.Header.Get("x-should-retry"))
 			}
 		})
+	}
+}
+
+func TestDoneWithoutFinishReasonIsAnError(t *testing.T) {
+	h := newHarness(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, `{"choices":[{"index":0,"delta":{"content":"par"}}]}`, `[DONE]`)
+	}))
+	defer up.Close()
+	h.alias("local", tgt{h.provider("p", "openai_compatible", up.URL), "m"})
+	if resp, b := h.mustPost("/v1/chat/completions", body(`,"stream":true`)); !strings.Contains(b, `"error"`) || strings.Contains(b, "[DONE]") {
+		t.Errorf("stream: %d %s", resp.StatusCode, b)
+	}
+	if resp, b := h.mustPost("/v1/chat/completions", body("")); resp.StatusCode != 502 {
+		t.Errorf("non-stream: %d %s", resp.StatusCode, b)
 	}
 }
