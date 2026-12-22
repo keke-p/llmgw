@@ -625,3 +625,20 @@ func TestDoneWithoutFinishReasonIsAnError(t *testing.T) {
 		t.Errorf("non-stream: %d %s", resp.StatusCode, b)
 	}
 }
+
+func TestUpstreamRetryAfterIsForwarded(t *testing.T) {
+	for _, code := range []int{429, 503} {
+		h := newHarness(t)
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(code)
+			io.WriteString(w, jsonError("slow down"))
+		}))
+		defer up.Close()
+		h.alias("local", tgt{h.provider("p", "openai_compatible", up.URL), "m"})
+		resp, _ := h.mustPost("/v1/chat/completions", body(""))
+		if resp.Header.Get("Retry-After") != "7" {
+			t.Errorf("upstream %d: client got %d, Retry-After = %q", code, resp.StatusCode, resp.Header.Get("Retry-After"))
+		}
+	}
+}

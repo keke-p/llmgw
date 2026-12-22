@@ -1,6 +1,9 @@
 package upstream
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestContextOverflow(t *testing.T) {
 	cases := []struct {
@@ -40,5 +43,17 @@ func TestContextOverflow(t *testing.T) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"": 0, "7": 7 * time.Second, "-1": 0, "soon": 0, "99999999999": 7 * 24 * time.Hour,
+		"Thu, 01 Jan 2026 00:01:00 GMT": time.Minute, "Wed, 31 Dec 2025 00:00:00 GMT": 0,
+	} {
+		if got := parseRetryAfter(v, now); got != want {
+			t.Errorf("%q = %v, want %v", v, got, want)
+		}
 	}
 }

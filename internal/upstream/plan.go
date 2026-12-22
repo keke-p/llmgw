@@ -12,7 +12,9 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"llmgw/internal/chat"
 	"llmgw/internal/params"
@@ -39,6 +41,8 @@ type HTTPError struct {
 	Status  int
 	Message string
 	Code    string // the upstream's error code, else its error type; may be empty
+	// RetryAfter is the upstream's Retry-After (429 and 503 only; 0 = none).
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -383,7 +387,23 @@ func ReadHTTPError(resp *http.Response) *HTTPError {
 	if len(msg) > 2000 {
 		msg = msg[:2000] + "..."
 	}
-	return &HTTPError{Status: resp.StatusCode, Message: msg, Code: code}
+	he := &HTTPError{Status: resp.StatusCode, Message: msg, Code: code}
+	if he.Status == http.StatusTooManyRequests || he.Status == http.StatusServiceUnavailable {
+		he.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
+	return he
+}
+
+// parseRetryAfter parses a Retry-After value (seconds or an HTTP date).
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+		// Bounded so that the conversion cannot overflow.
+		return time.Duration(min(max(secs, 0), 7*24*3600)) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0)
+	}
+	return 0
 }
 
 // OpenAIBase normalizes an OpenAI-compatible base URL: when no path is given,

@@ -11,6 +11,7 @@
   - Anthropic：`{"type":"error","error":{"type","message"}}`
 - キュー待ちのタイムアウトは 503 と `Retry-After` を返します（Anthropic 形式では `overloaded_error`）。それ以外のタイムアウトは 504 で、メッセージにどの段階のタイムアウトかが入ります（例 `timeout: ttft exceeded 300s`）。`ttft`、`idle`、`max_duration` では、同じ重い処理が繰り返されないよう `X-Should-Retry: false` を付けます。
 - コンテキスト長の超過は、上流のステータスや伝え方にかかわらず 400 で返します。OpenAI 形式では `code` が `context_length_exceeded` になります。応答開始後はストリーム内エラーで同じ `code` を返します。次のターゲットへはフォールバックしません。
+- 上流の 429 と 503 に `Retry-After` があれば、そのまま伝えます（503 は 502 に変換して返します）。
 - OpenAI 互換の上流が `finish_reason` を返さずに `[DONE]` で終えた場合は、途中で切れたものとしてエラーにします（リクエストログの試行履歴には `stream_error` と残ります）。
 - 応答開始後のエラーは、形式ごとに次の表現で送って接続を閉じます。
   - OpenAI：`data: {"error":...}`。`[DONE]` は送りません。

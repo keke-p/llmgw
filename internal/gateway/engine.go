@@ -629,14 +629,14 @@ func upstreamHTTPError(he *upstream.HTTPError) *gwerr.Error {
 	msg := fmt.Sprintf("upstream error (%d): %s", he.Status, he.Message)
 	switch {
 	case he.Status >= 500:
-		return &gwerr.Error{Status: http.StatusBadGateway, Kind: gwerr.API, Message: msg}
+		return &gwerr.Error{Status: http.StatusBadGateway, Kind: gwerr.API, Message: msg, RetryAfter: he.RetryAfter}
 	case he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden:
 		// Upstream credentials are the gateway's problem, not the client's.
 		return &gwerr.Error{Status: http.StatusBadGateway, Kind: gwerr.API, Message: msg}
 	case he.Status == http.StatusNotFound:
 		return &gwerr.Error{Status: http.StatusNotFound, Kind: gwerr.NotFound, Message: msg}
 	case he.Status == http.StatusTooManyRequests:
-		return &gwerr.Error{Status: http.StatusTooManyRequests, Kind: gwerr.RateLimit, Message: msg}
+		return &gwerr.Error{Status: http.StatusTooManyRequests, Kind: gwerr.RateLimit, Message: msg, RetryAfter: he.RetryAfter}
 	default:
 		return &gwerr.Error{Status: he.Status, Kind: gwerr.InvalidRequest, Message: msg}
 	}
