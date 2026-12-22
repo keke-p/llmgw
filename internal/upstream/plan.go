@@ -178,7 +178,8 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 	case store.ProviderOpenAICompatible:
 		base := OpenAIBase(p.BaseURL)
 		if in.Format == chat.FormatOpenAI && passthrough {
-			body, err := PassthroughOpenAIChat(prm.ApplyRaw(in.Raw, chat.FormatOpenAI, false), model)
+			raw := adjustOpenAIRaw(p, prm.ApplyRaw(in.Raw, chat.FormatOpenAI, false))
+			body, err := PassthroughOpenAIChat(raw, model)
 			if err != nil {
 				return nil, err
 			}

@@ -78,10 +78,11 @@ func (s *Store) CreateProvider(ctx context.Context, p *Provider) error {
 	now := time.Now().UnixMilli()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO providers(name, type, base_url, api_key_enc, supports_anthropic,
 		connect_timeout_ms, queue_timeout_ms, ttft_timeout_ms, idle_timeout_ms, max_duration_ms, max_concurrency,
-		enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		enabled, created_at, updated_at, use_max_tokens, fill_reasoning_content)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, p.Type, p.BaseURL, enc, boolInt(p.SupportsAnthropic), durMs(p.ConnectTimeout), durMs(p.QueueTimeout),
 		durMs(p.TTFTTimeout), durMs(p.IdleTimeout), durMs(p.MaxDuration), zeroNull(p.MaxConcurrency),
-		boolInt(p.Enabled), now, now)
+		boolInt(p.Enabled), now, now, boolInt(p.UseMaxTokens), boolInt(p.FillReasoningContent))
 	if err != nil {
 		return classify(err)
 	}
@@ -94,10 +95,10 @@ func (s *Store) CreateProvider(ctx context.Context, p *Provider) error {
 func (s *Store) UpdateProvider(ctx context.Context, p *Provider, setKey bool) error {
 	q := `UPDATE providers SET name = ?, type = ?, base_url = ?, supports_anthropic = ?, connect_timeout_ms = ?,
 		queue_timeout_ms = ?, ttft_timeout_ms = ?, idle_timeout_ms = ?, max_duration_ms = ?, max_concurrency = ?,
-		enabled = ?, updated_at = ?`
+		enabled = ?, use_max_tokens = ?, fill_reasoning_content = ?, updated_at = ?`
 	args := []any{p.Name, p.Type, p.BaseURL, boolInt(p.SupportsAnthropic), durMs(p.ConnectTimeout), durMs(p.QueueTimeout),
 		durMs(p.TTFTTimeout), durMs(p.IdleTimeout), durMs(p.MaxDuration), zeroNull(p.MaxConcurrency),
-		boolInt(p.Enabled), time.Now().UnixMilli()}
+		boolInt(p.Enabled), boolInt(p.UseMaxTokens), boolInt(p.FillReasoningContent), time.Now().UnixMilli()}
 	if setKey {
 		enc, err := s.encryptKey(p.APIKey)
 		if err != nil {

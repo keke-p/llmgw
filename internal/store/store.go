@@ -35,13 +35,17 @@ type Provider struct {
 	BaseURL           string
 	APIKey            string // decrypted; empty if none
 	SupportsAnthropic bool
-	ConnectTimeout    *time.Duration
-	QueueTimeout      *time.Duration
-	TTFTTimeout       *time.Duration
-	IdleTimeout       *time.Duration
-	MaxDuration       *time.Duration
-	MaxConcurrency    int
-	Enabled           bool
+	// Request adjustments for OpenAI-compatible upstreams.
+	UseMaxTokens         bool // send max_completion_tokens as max_tokens
+	FillReasoningContent bool // add "" where an assistant message has no reasoning_content
+
+	ConnectTimeout *time.Duration
+	QueueTimeout   *time.Duration
+	TTFTTimeout    *time.Duration
+	IdleTimeout    *time.Duration
+	MaxDuration    *time.Duration
+	MaxConcurrency int
+	Enabled        bool
 
 	// Health / discovery state (written by connectivity checks).
 	HealthStatus    string // ok | error | "" (unknown)
@@ -363,7 +367,7 @@ func scanAlias(r scanner) (*Alias, error) {
 const providerCols = `p.id, p.name, p.type, p.base_url, p.api_key_enc, p.supports_anthropic,
 	p.connect_timeout_ms, p.queue_timeout_ms, p.ttft_timeout_ms, p.idle_timeout_ms,
 	p.max_duration_ms, p.max_concurrency, p.enabled, p.health_status, p.health_error,
-	p.health_checked_at, p.models_json, p.created_at, p.updated_at`
+	p.health_checked_at, p.models_json, p.created_at, p.updated_at, p.use_max_tokens, p.fill_reasoning_content`
 
 // targets loads an alias's target list in priority order. Upstream targets
 // whose provider is disabled are skipped when enabledProvidersOnly is set.
@@ -439,6 +443,7 @@ type providerScan struct {
 	*Provider
 	apiKeyEnc                                []byte
 	supportsAnthropic, enabled               int
+	useMaxTokens, fillReasoning              int
 	connect, queue, ttft, idle, maxd, maxcon sql.NullInt64
 	hStatus, hError, models                  sql.NullString
 	hChecked                                 sql.NullInt64
@@ -449,12 +454,14 @@ func (s *Store) providerDest() (*providerScan, []any) {
 	p := &providerScan{Provider: &Provider{}}
 	return p, []any{&p.ID, &p.Name, &p.Type, &p.BaseURL, &p.apiKeyEnc, &p.supportsAnthropic,
 		&p.connect, &p.queue, &p.ttft, &p.idle, &p.maxd, &p.maxcon, &p.enabled,
-		&p.hStatus, &p.hError, &p.hChecked, &p.models, &p.created, &p.updated}
+		&p.hStatus, &p.hError, &p.hChecked, &p.models, &p.created, &p.updated,
+		&p.useMaxTokens, &p.fillReasoning}
 }
 
 func (p *providerScan) finish(key []byte) error {
 	p.SupportsAnthropic = p.supportsAnthropic != 0
 	p.Enabled = p.enabled != 0
+	p.UseMaxTokens, p.FillReasoningContent = p.useMaxTokens != 0, p.fillReasoning != 0
 	p.ConnectTimeout = msPtr(p.connect)
 	p.QueueTimeout = msPtr(p.queue)
 	p.TTFTTimeout = msPtr(p.ttft)

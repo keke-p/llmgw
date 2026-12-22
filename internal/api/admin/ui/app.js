@@ -423,6 +423,15 @@ async function editProvider(p) {
   const key = h('input', { type: 'password', autocomplete: 'off', placeholder: p.has_api_key ? '設定済み（変更する場合のみ入力）' : '任意' });
   const clearKey = h('input', { type: 'checkbox' });
   const anth = h('input', { type: 'checkbox', checked: p.supports_anthropic });
+  const maxTok = h('input', { type: 'checkbox', checked: p.use_max_tokens });
+  const fillReason = h('input', { type: 'checkbox', checked: p.fill_reasoning_content });
+  const oaBox = h('div', { class: 'mv8' },
+    h('label', { class: 'check' }, maxTok, '出力上限を max_tokens で送る',
+      h('span', { class: 'muted small' }, '（max_completion_tokens を受け付けない上流向け）')),
+    h('label', { class: 'check' }, fillReason, '欠けた reasoning_content を空文字で補う',
+      h('span', { class: 'muted small' }, '（ツール使用時に過去の思考を必須とする DeepSeek 向け）')));
+  const syncType = () => { oaBox.hidden = type.value !== 'openai_compatible'; };
+  type.addEventListener('change', syncType); syncType();
   const enabled = h('input', { type: 'checkbox', checked: p.enabled });
   const conc = h('input', { type: 'number', min: 0, value: p.max_concurrency ?? '' });
   const to = timeoutInputs(p, p.effective);
@@ -435,11 +444,12 @@ async function editProvider(p) {
       h('label', { class: 'check' }, enabled, '有効'),
       h('label', { class: 'check' }, anth, 'Anthropic互換（/v1/messages）をパススルー',
         isNew ? h('span', { class: 'muted small' }, '（未チェックなら追加時に自動判定）') : null)),
+    oaBox,
     field('同時実行上限', conc, '空欄で無制限'),
     h('h2', {}, 'タイムアウト（空欄は全体設定を継承）'), to.el);
   const payload = () => {
     const o = { name: name.value, type: type.value, base_url: url.value, enabled: enabled.checked,
-      max_concurrency: intOrNull(conc.value), ...to.values() };
+      max_concurrency: intOrNull(conc.value), use_max_tokens: maxTok.checked, fill_reasoning_content: fillReason.checked, ...to.values() };
     if (!isNew || anth.checked) o.supports_anthropic = anth.checked;
     if (key.value) o.api_key = key.value; else if (clearKey.checked) o.api_key = null;
     return o;

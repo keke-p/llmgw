@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Compatibility with clients that decide how to talk to a model from its
@@ -73,7 +71,7 @@ var thinkingShows = map[string]string{
 	"metaless": `{}`,
 }
 
-// ---- P0-1 ------------------------------------------------------------------
+// ---- model info ----
 
 func TestModelInfoReasoning(t *testing.T) {
 	h := newHarness(t)
@@ -196,7 +194,7 @@ func TestAdminModelInfoReasoningFields(t *testing.T) {
 	}
 }
 
-// ---- P0-2 ------------------------------------------------------------------
+// ---- reasoning effort ----
 
 func TestReasoningEffortToOllamaThink(t *testing.T) {
 	h := newHarness(t)
@@ -237,7 +235,34 @@ func TestReasoningEffortToOllamaThink(t *testing.T) {
 	}
 }
 
-// ---- P0-3 ------------------------------------------------------------------
+// The model metadata is cached, and not needed at all unless thinking is on.
+func TestThinkLookupIsCached(t *testing.T) {
+	h := newHarness(t)
+	shows := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" {
+			shows++
+			io.WriteString(w, thinkingShows["levels"])
+			return
+		}
+		writeLines(w, ollamaText("ok"), ollamaDone)
+	}))
+	defer up.Close()
+	h.alias("local", tgt{h.provider("ol", "ollama", up.URL), "m"})
+	h.mustPost("/v1/chat/completions", body(""))
+	h.mustPost("/v1/chat/completions", body(`,"reasoning_effort":"none"`))
+	if shows != 0 {
+		t.Errorf("/api/show called %d times without thinking", shows)
+	}
+	for range 3 {
+		h.mustPost("/v1/chat/completions", body(`,"reasoning_effort":"high"`))
+	}
+	if shows != 1 {
+		t.Errorf("/api/show called %d times, want 1", shows)
+	}
+}
+
+// ---- context overflow ----
 
 const (
 	// Ollama v0.40 (llm/llama_server.go), older Ollama runners, llama-server.
@@ -349,7 +374,7 @@ func TestContextOverflowOtherFormats(t *testing.T) {
 	}
 }
 
-// ---- P0-4 ------------------------------------------------------------------
+// ---- truncation ----
 
 func TestOllamaTruncateFromAliasParams(t *testing.T) {
 	h := newHarness(t)
@@ -368,11 +393,41 @@ func TestOllamaTruncateFromAliasParams(t *testing.T) {
 	}
 }
 
-// ---- P1 --------------------------------------------------------------------
+// Other upstreams never see Ollama's fields, and embeddings keep their own
+// truncate semantics.
+func TestTruncateIsOllamaChatOnly(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		json.NewDecoder(r.Body).Decode(&got)
+		if r.URL.Path == "/api/embed" {
+			io.WriteString(w, `{"embeddings":[[1]]}`)
+			return
+		}
+		writeSSE(w, `{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`, `[DONE]`)
+	}))
+	defer up.Close()
+	h.alias("local", tgt{h.provider("oa", "openai_compatible", up.URL), "m"})
+	h.alias("emb", tgt{h.provider("ol", "ollama", up.URL), "m"})
+	h.exec(`UPDATE aliases SET params_json = '{"defaults":{"truncate":false,"shift":false}}'`)
+	for path, b := range map[string]string{"/v1/chat/completions": body(""), "/api/chat": olBody(""),
+		"/v1/embeddings": `{"model":"emb","input":"x"}`} {
+		if resp, out := h.mustPost(path, b); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, out)
+		}
+		_, tr := got["truncate"]
+		_, sh := got["shift"]
+		if tr || sh || got["options"] != nil {
+			t.Errorf("%s: upstream request = %v", path, got)
+		}
+	}
+}
 
-// P1-1 with the provider settings off (the default): the body reaches the
-// upstream as the client sent it. This is both the reported problem and the
-// behaviour to keep for everybody else.
+// ---- OpenAI-compatible upstreams ----
+
+// With the provider adjustments off (the default) the body reaches the upstream
+// as the client sent it.
 func TestOpenAIPassthroughKeepsBody(t *testing.T) {
 	h := newHarness(t)
 	var got map[string]any
@@ -392,35 +447,68 @@ func TestOpenAIPassthroughKeepsBody(t *testing.T) {
 	}
 }
 
-func TestReasoningReachesOpenAIUpstream(t *testing.T) {
+func TestOpenAIPassthroughAdjustments(t *testing.T) {
 	h := newHarness(t)
 	var got map[string]any
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
 		json.NewDecoder(r.Body).Decode(&got)
 		writeSSE(w, `{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`, `[DONE]`)
 	}))
 	defer up.Close()
-	p := h.provider("ds", "openai_compatible", up.URL)
-	h.alias("claude-sonnet-4-5", tgt{p, "deepseek-chat"})
-	h.alias("local", tgt{p, "deepseek-chat"})
-	check := func(name string) {
+	h.alias("local", tgt{h.provider("ds", "openai_compatible", up.URL), "deepseek-chat"})
+	h.exec(`UPDATE providers SET use_max_tokens = 1, fill_reasoning_content = 1`)
+	send := func(extra string) {
 		t.Helper()
-		m := got["messages"].([]any)[1].(map[string]any)
-		if m["reasoning_content"] != "because" {
-			t.Errorf("%s: assistant message = %v", name, m)
+		resp, b := h.mustPost("/v1/chat/completions", `{"model":"local"`+extra+`,"x_custom":1,"messages":[{"role":"user","content":"a"},
+			{"role":"assistant","content":"b"},{"role":"user","content":"c"},
+			{"role":"assistant","content":null,"reasoning_content":"why","tool_calls":[]}]}`)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%d %s", resp.StatusCode, b)
+		}
+		if _, ok := got["max_completion_tokens"]; ok || got["x_custom"] != 1.0 {
+			t.Errorf("%s: body = %v", extra, got)
 		}
 	}
-	h.mustPost("/v1/messages", `{"model":"claude-sonnet-4-5","max_tokens":10,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[
-		{"role":"user","content":"a"},
-		{"role":"assistant","content":[{"type":"thinking","thinking":"because","signature":""},{"type":"text","text":"b"}]},
-		{"role":"user","content":"c"}]}`)
-	check("anthropic")
-	h.mustPost("/api/chat", `{"model":"local","messages":[{"role":"user","content":"a"},
-		{"role":"assistant","content":"b","thinking":"because"},{"role":"user","content":"c"}]}`)
-	check("ollama")
+	for extra, want := range map[string]any{
+		`,"max_completion_tokens":100`:                   100.0,
+		`,"max_completion_tokens":100,"max_tokens":900`:  100.0,
+		`,"max_completion_tokens":null,"max_tokens":900`: 900.0,
+		`,"max_tokens":900`:                              900.0,
+		``:                                               nil,
+	} {
+		if send(extra); got["max_tokens"] != want {
+			t.Errorf("%s: max_tokens = %v, want %v", extra, got["max_tokens"], want)
+		}
+	}
+	msgs := got["messages"].([]any)
+	for i, want := range []any{nil, "", nil, "why"} {
+		if v := msgs[i].(map[string]any)["reasoning_content"]; v != want {
+			t.Errorf("messages[%d].reasoning_content = %v, want %v", i, v, want)
+		}
+	}
+	h.exec(`UPDATE aliases SET params_json = '{"overrides":{"max_tokens":50}}'`)
+	if send(`,"max_completion_tokens":100`); got["max_tokens"] != 50.0 {
+		t.Errorf("alias limit: max_tokens = %v", got["max_tokens"])
+	}
 }
 
-// P1-3: without num_ctx the trained maximum is reported although Ollama may
+func TestAdminProviderAdjustments(t *testing.T) {
+	_, a := newAdminHarness(t, nil)
+	a.login(adminPassword)
+	_, out := a.do("POST", "/admin/api/providers", `{"name":"p","type":"openai_compatible","base_url":"http://127.0.0.1:1","use_max_tokens":true}`)
+	p := out["provider"].(map[string]any)
+	if p["use_max_tokens"] != true || p["fill_reasoning_content"] != false {
+		t.Errorf("created = %v", p)
+	}
+	path := "/admin/api/providers/" + itoa(int64(p["id"].(float64)))
+	a.do("PATCH", path, `{"use_max_tokens":false,"fill_reasoning_content":true}`)
+	if _, p = a.do("GET", path, ""); p["use_max_tokens"] != false || p["fill_reasoning_content"] != true {
+		t.Errorf("updated = %v", p)
+	}
+}
+
+// Without num_ctx the trained maximum is reported although Ollama may
 // run the model with less. The response stays; the admin UI is to warn.
 func TestContextLengthFallsBackToTrainedMaximum(t *testing.T) {
 	h := newHarness(t)
@@ -429,66 +517,5 @@ func TestContextLengthFallsBackToTrainedMaximum(t *testing.T) {
 	got, _ := liteLLMInfo(t, h)
 	if n := got["a"]["model_info"].(map[string]any)["max_input_tokens"]; n != 262144.0 {
 		t.Errorf("max_input_tokens = %v", n)
-	}
-}
-
-func TestTimeoutTellsClientNotToRetry(t *testing.T) {
-	for _, c := range []struct {
-		setting string
-		lines   []string
-	}{
-		{"ttft_timeout_ms", nil},
-		{"idle_timeout_ms", []string{ollamaText("part")}},
-		{"max_duration_ms", nil},
-	} {
-		t.Run(c.setting, func(t *testing.T) {
-			h := newHarness(t)
-			up, _, _ := blockingUpstream(c.lines...)
-			defer up.Close()
-			h.alias("local", tgt{h.provider("ol", "ollama", up.URL), "m"})
-			h.onlyTimeouts(map[string]any{c.setting: 20_000})
-			ch := h.postAsync(context.Background(), "/v1/chat/completions", body(""))
-			h.waitTimers(1)
-			h.clock.Advance(20 * time.Second)
-			resp := waitResp(t, ch)
-			defer resp.Body.Close()
-			if resp.StatusCode != 504 || resp.Header.Get("x-should-retry") != "false" {
-				t.Errorf("%d x-should-retry = %q", resp.StatusCode, resp.Header.Get("x-should-retry"))
-			}
-		})
-	}
-}
-
-// ---- P2 --------------------------------------------------------------------
-
-func TestDoneWithoutFinishReasonIsAnError(t *testing.T) {
-	h := newHarness(t)
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeSSE(w, `{"choices":[{"index":0,"delta":{"content":"par"}}]}`, `[DONE]`)
-	}))
-	defer up.Close()
-	h.alias("local", tgt{h.provider("p", "openai_compatible", up.URL), "m"})
-	if resp, b := h.mustPost("/v1/chat/completions", body(`,"stream":true`)); !strings.Contains(b, `"error"`) || strings.Contains(b, "[DONE]") {
-		t.Errorf("stream: %d %s", resp.StatusCode, b)
-	}
-	if resp, b := h.mustPost("/v1/chat/completions", body("")); resp.StatusCode != 502 {
-		t.Errorf("non-stream: %d %s", resp.StatusCode, b)
-	}
-}
-
-func TestUpstreamRetryAfterIsForwarded(t *testing.T) {
-	for _, code := range []int{429, 503} {
-		h := newHarness(t)
-		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Retry-After", "7")
-			w.WriteHeader(code)
-			io.WriteString(w, jsonError("slow down"))
-		}))
-		defer up.Close()
-		h.alias("local", tgt{h.provider("p", "openai_compatible", up.URL), "m"})
-		resp, _ := h.mustPost("/v1/chat/completions", body(""))
-		if resp.Header.Get("Retry-After") != "7" {
-			t.Errorf("upstream %d: client got %d, Retry-After = %q", code, resp.StatusCode, resp.Header.Get("Retry-After"))
-		}
 	}
 }

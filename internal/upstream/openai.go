@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 
 	"llmgw/internal/chat"
+	"llmgw/internal/store"
 )
 
 // ---- request (conversion) --------------------------------------------------
@@ -255,6 +257,56 @@ func PassthroughOpenAIChat(raw map[string]json.RawMessage, model string) ([]byte
 	so["include_usage"] = json.RawMessage(`true`)
 	out["stream_options"], _ = json.Marshal(so)
 	return json.Marshal(out)
+}
+
+// adjustOpenAIRaw applies the provider's request adjustments to a raw request.
+// Without any it returns raw unchanged.
+func adjustOpenAIRaw(p *store.Provider, raw map[string]json.RawMessage) map[string]json.RawMessage {
+	if v, ok := raw["max_completion_tokens"]; ok && p.UseMaxTokens {
+		out := maps.Clone(raw)
+		delete(out, "max_completion_tokens")
+		if string(v) != "null" {
+			out["max_tokens"] = v
+		}
+		raw = out
+	}
+	if p.FillReasoningContent {
+		if msgs, ok := fillReasoningContent(raw["messages"]); ok {
+			raw = withField(raw, "messages", msgs)
+		}
+	}
+	return raw
+}
+
+// fillReasoningContent adds "reasoning_content": "" to assistant messages
+// without one; every other message keeps its exact JSON. It reports whether
+// anything changed.
+func fillReasoningContent(raw json.RawMessage) (json.RawMessage, bool) {
+	var msgs []json.RawMessage
+	if json.Unmarshal(raw, &msgs) != nil {
+		return nil, false
+	}
+	changed := false
+	for i, m := range msgs {
+		var o map[string]json.RawMessage
+		if json.Unmarshal(m, &o) != nil || string(o["role"]) != `"assistant"` {
+			continue
+		}
+		if v, ok := o["reasoning_content"]; ok && string(v) != "null" {
+			continue
+		}
+		o["reasoning_content"] = json.RawMessage(`""`)
+		b, err := json.Marshal(o)
+		if err != nil {
+			return nil, false
+		}
+		msgs[i], changed = b, true
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(msgs)
+	return out, err == nil
 }
 
 // ---- stream ----------------------------------------------------------------
