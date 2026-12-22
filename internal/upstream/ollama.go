@@ -24,6 +24,8 @@ type olChatRequest struct {
 	Options   map[string]any  `json:"options,omitempty"`
 	KeepAlive json.RawMessage `json:"keep_alive,omitempty"`
 	Think     json.RawMessage `json:"think,omitempty"`
+	Truncate  *bool           `json:"truncate,omitempty"`
+	Shift     *bool           `json:"shift,omitempty"`
 }
 
 type olMessage struct {
@@ -48,7 +50,7 @@ type olToolCall struct {
 // (always streaming). think describes the model's thinking controls (nil =
 // unknown).
 func BuildOllamaChat(req *chat.Request, model string, think *ThinkSupport) ([]byte, error) {
-	out := olChatRequest{Model: model, Stream: true, KeepAlive: req.KeepAlive}
+	out := olChatRequest{Model: model, Stream: true, KeepAlive: req.KeepAlive, Truncate: req.Truncate, Shift: req.Shift}
 
 	toolNames := map[string]string{} // tool_call_id -> function name
 	for _, m := range req.Messages {
@@ -308,6 +310,8 @@ type olGenerateRequest struct {
 	Options   map[string]any  `json:"options,omitempty"`
 	KeepAlive json.RawMessage `json:"keep_alive,omitempty"`
 	Think     json.RawMessage `json:"think,omitempty"`
+	Truncate  *bool           `json:"truncate,omitempty"`
+	Shift     *bool           `json:"shift,omitempty"`
 }
 
 // BuildOllamaGenerate converts a prompt-style request (OpenAI /v1/completions)
@@ -330,6 +334,7 @@ func BuildOllamaGenerate(req *chat.Request, model string, support *ThinkSupport)
 		Model: model, Prompt: req.Prompt, Suffix: req.Suffix, Raw: req.Raw, Stream: true,
 		System: strings.Join(system, "\n\n"),
 		Format: ollamaFormat(req), Options: ollamaOptions(req), KeepAlive: req.KeepAlive, Think: think,
+		Truncate: req.Truncate, Shift: req.Shift,
 	})
 }
 

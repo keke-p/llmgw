@@ -58,6 +58,8 @@ type Request struct {
 	Options   map[string]any  // Ollama-native options (num_ctx, repeat_penalty, ...)
 	KeepAlive json.RawMessage // Ollama keep_alive (string or number)
 	Format    json.RawMessage // Ollama format ("json" or a JSON schema)
+	Truncate  *bool           // Ollama: drop old messages when the prompt is too long
+	Shift     *bool           // Ollama: drop old tokens when the context fills up
 
 	// Prompt-style requests (/api/generate, /v1/completions).
 	Prompt string

@@ -238,6 +238,13 @@ func ValidateParams(raw json.RawMessage) (json.RawMessage, error) {
 			if err := json.Unmarshal(v, &m); err != nil {
 				return nil, errors.New("params." + k + " must be an object")
 			}
+			for _, name := range []string{"truncate", "shift"} {
+				if x, ok := m[name]; ok {
+					if _, isBool := x.(bool); !isBool {
+						return nil, errors.New("params." + k + "." + name + " must be a boolean")
+					}
+				}
+			}
 		case "system_prompt":
 			if isNull(v) {
 				continue

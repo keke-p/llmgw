@@ -280,7 +280,8 @@ labels:
 ```
 
 - `defaults` はクライアントが指定しなかった場合だけ、`overrides` は常に適用します。ただし `overrides.max_tokens` は**上限**として扱います。
-- 共通の名前は `temperature`、`top_p`、`top_k`、`seed`、`max_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`keep_alive`、`think` です。それ以外（`num_ctx`、`repeat_penalty`、`min_p` など）は Ollama の `options` として扱います。
+- 共通の名前は `temperature`、`top_p`、`top_k`、`seed`、`max_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`keep_alive`、`think`、`truncate`、`shift` です。それ以外（`num_ctx`、`repeat_penalty`、`min_p` など）は Ollama の `options` として扱います。
+- `truncate` と `shift` は Ollama のチャットと生成にだけ送ります。Ollama は既定では、会話がコンテキスト長を超えると古い履歴を黙って切り捨てます。`"defaults": {"truncate": false, "shift": false}` にすると、切り捨てずに 400（`context_length_exceeded`）を返します。管理画面では「コンテキスト長を超えたとき」で設定できます。OpenCode のように会話を圧縮するクライアント用のエイリアスでは、有効にすることを勧めます。片方だけ `false` にしても、もう片方の働きで切り捨てられることがあります。
 - どの形式で受けても適用されます。Anthropic 形式のリクエストに `num_ctx` のような Anthropic で表せない項目を適用する場合は、パススルーではなく変換で送ります。
 
 ### エイリアスを指すエイリアス

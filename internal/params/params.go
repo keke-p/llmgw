@@ -5,7 +5,8 @@
 //	 "system_prompt": {"mode": "prepend"|"replace", "text": "..."}}
 //
 // Parameter names use a common vocabulary: temperature, top_p, top_k, seed,
-// max_tokens, stop, presence_penalty, frequency_penalty, keep_alive, think.
+// max_tokens, stop, presence_penalty, frequency_penalty, keep_alive, think, and
+// Ollama's top-level truncate and shift (sent to Ollama chat and generate only).
 // Any other name is treated as an Ollama option (num_ctx, repeat_penalty,
 // min_p, ...). Rules are applied to the common request on the conversion path
 // and directly to the raw JSON on the passthrough path.
@@ -93,6 +94,7 @@ func decodeLoose(raw json.RawMessage) Params {
 var known = map[string]bool{
 	"temperature": true, "top_p": true, "top_k": true, "seed": true, "max_tokens": true, "stop": true,
 	"presence_penalty": true, "frequency_penalty": true, "keep_alive": true, "think": true,
+	"truncate": true, "shift": true,
 }
 
 // anthropicCapable lists parameters an Anthropic Messages request can carry.
@@ -183,6 +185,10 @@ func isSet(r *chat.Request, k string) bool {
 		return len(r.KeepAlive) > 0
 	case "think":
 		return r.Think != nil && !r.Think.Implicit
+	case "truncate":
+		return r.Truncate != nil
+	case "shift":
+		return r.Shift != nil
 	}
 	_, ok := r.Options[k]
 	return ok
@@ -232,6 +238,16 @@ func set(r *chat.Request, k string, v any, override bool) {
 	case "think":
 		if t := think(v); t != nil {
 			r.Think = t
+		}
+	case "truncate", "shift":
+		b, ok := v.(bool)
+		if !ok {
+			return
+		}
+		if k == "truncate" {
+			r.Truncate = &b
+		} else {
+			r.Shift = &b
 		}
 	default:
 		if r.Options == nil {
@@ -304,7 +320,7 @@ func locate(f chat.Format, k string) rawLocation {
 	switch f {
 	case chat.FormatOllama:
 		switch k {
-		case "keep_alive", "think":
+		case "keep_alive", "think", "truncate", "shift":
 			return rawLocation{name: k}
 		case "max_tokens":
 			return rawLocation{inOptions: true, name: "num_predict"}
@@ -321,8 +337,11 @@ func locate(f chat.Format, k string) rawLocation {
 		}
 		return rawLocation{}
 	default: // OpenAI: everything top level
-		if k == "think" {
+		switch k {
+		case "think":
 			return rawLocation{name: "reasoning_effort"}
+		case "truncate", "shift":
+			return rawLocation{} // Ollama only; other servers may reject them
 		}
 		return rawLocation{name: k}
 	}

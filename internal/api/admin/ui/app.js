@@ -1010,6 +1010,11 @@ async function editAlias(a, providers, allAliases = []) {
   if (numCtxCur !== '') delete ovr.num_ctx;
   const tempCur = typeof dfl.temperature === 'number' ? dfl.temperature : '';
   if (tempCur !== '') delete dfl.temperature;
+  // truncate and shift are edited together; other combinations stay in the JSON.
+  const noTrunc = dfl.truncate === false && dfl.shift === false;
+  if (noTrunc) { delete dfl.truncate; delete dfl.shift; }
+  const truncSel = h('select', {}, [['', '既定（Ollama に任せる。古い履歴を切り捨てる）'], ['error', 'エラーにする（切り捨てない）']].map(([v, l]) =>
+    h('option', { value: v, selected: (noTrunc ? 'error' : '') === v ? 'selected' : null }, l)));
   const defaults = jsonArea(dfl);
   const overrides = jsonArea(ovr);
   const thinkSel = h('select', {}, thinkChoices.map(([v, l]) =>
@@ -1064,6 +1069,8 @@ async function editAlias(a, providers, allAliases = []) {
         'クライアントの指定より優先します（overrides の think）。上流への渡し方: Ollama は think、OpenAI互換は reasoning_effort（オン=medium、オフ=none、強さ指定はその値）、Anthropic互換は thinking（強さは無視）。思考を止められないモデル（SubQ Savant など）でオフにすると上流が 400 を返します。対応する強さはモデルによります'),
       field('コンテキスト長（num_ctx）', numCtx,
         tokenHint + 'クライアントの指定より優先します（overrides の num_ctx）。Ollama 用で、/api/v1/models・/v1/model/info で返すコンテキスト長にも使います。OpenAI互換の上流にもそのまま送られますが、多くは無視します'),
+      field('コンテキスト長を超えたとき', truncSel,
+        'Ollama 用（defaults の truncate と shift を false にする）。「エラーにする」にすると 400（context_length_exceeded）を返し、OpenCode のように会話を圧縮するクライアントが気づけます。圧縮しないクライアントでは、長い会話がエラーになります。古い Ollama（v0.30 で確認）では、num_ctx が 8192 未満のモデルをこの設定が違うエイリアスから交互に使うと、モデルが再ロードされます'),
       field('temperature', temp,
         'クライアントが指定しなければ使います（defaults の temperature）。強制したいときは overrides の JSON に書いてください。SubQ Savant など 1 以外を受け付けないモデルでは空欄のままにします')),
     h('div', { class: 'grid2' }, field('システムプロンプト', spMode), field('システムプロンプト本文', spText)),
@@ -1097,6 +1104,7 @@ async function editAlias(a, providers, allAliases = []) {
       if (!Number.isFinite(t) || t < 0) throw new Error('temperature は 0 以上の数値で指定してください');
       d = { ...(d || {}), temperature: t };
     }
+    if (truncSel.value) d = { ...(d || {}), truncate: false, shift: false };
     if (d !== undefined) p.defaults = d;
     if (o !== undefined) p.overrides = o;
     if (spMode.value) p.system_prompt = { mode: spMode.value, text: spText.value };
