@@ -141,23 +141,57 @@ OpenCode は、プロバイダーキーが `litellm` か `lmstudio` のとき、
 
 #### `litellm`（推奨）
 
-プロバイダーキーを `litellm` にすると、OpenCode は LiteLLM 形式の `GET /v1/model/info` から、コンテキスト長・ツール呼び出し・画像入力・PDF 入力を取得します。
+プロバイダーキーを `litellm` にすると、OpenCode は LiteLLM 形式の `GET /v1/model/info` から、コンテキスト長・ツール呼び出し・画像入力・PDF 入力・思考の強さを取得します。
 
 ```json
-"experimental": { "litellm": true },
-"provider": {
+"providers": {
   "litellm": {
-    "options": { "baseURL": "https://llm.example.com/v1", "apiKey": "sk-gw-..." }
+    "settings": { "baseURL": "https://llm.example.com/v1", "apiKey": "sk-gw-..." }
   }
 }
 ```
 
-- OpenCode 2.5 時点では、LiteLLM からのモデル取得は実験的な機能で、リリース版では既定でオフです。`experimental.litellm: true`（または環境変数 `OPENCODE_FLAGS=litellm`）がないと、モデルが1つも表示されません。フラグは OpenCode のバックグラウンドサービスの起動時にだけ読まれるので、設定を変えたら `opencode service restart` で再起動してください（デスクトップ版はアプリを完全に終了してから起動し直す）。
+v2.6.0 以降は、`discovery` を書けば好きなプロバイダーキーを使えます。llmgw と本物の LiteLLM を併用するときに便利です。
+
+```json
+"providers": {
+  "llmgw": {
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": { "baseURL": "https://llm.example.com/v1", "apiKey": "sk-gw-..." },
+    "discovery": { "format": "litellm" }
+  }
+}
+```
+
+`discovery` は、旧形式の設定（`provider` と `options`）に書いても無視されます。
+
+OpenCode のバージョンによる違い（ソースで確認した範囲）:
+
+| バージョン | 違い |
+|---|---|
+| 2.5 系 | `litellm` キーの一覧取得は実験的な機能です。設定に `"experimental": { "litellm": true }` を足すか、環境変数 `OPENCODE_FLAGS=litellm` を設定しないと、モデルが1つも表示されません。フラグは OpenCode のバックグラウンドサービスの起動時にだけ読まれるので、変えたら `opencode service restart` で再起動してください（デスクトップ版はアプリを完全に終了してから起動し直す） |
+| v2.6.0 以降 | 上のフラグは不要です（v2.6.0、v2.6.4、v2.6.7 で確認）。`discovery` が使えます |
+| v2.6.7 | 思考の強さの選択肢（`reasoning_effort_levels`）、既定の強さ（`default_reasoning_effort`）、カタログ上のモデル名（`base_model`）を読みます。v2.6.4 は読みません |
+
+モデル情報について:
+
 - OpenCode は `baseURL` の末尾の `/v1` を除き、`/v1/model/info` を付けて取得します。
-- 値の判定は下の `lmstudio` と同じです。PDF 入力は上流から判定できないため、管理画面のエイリアス編集の「モデル情報」で「PDF入力」を「あり」にしたエイリアスだけが対応として返ります。クラウドの OpenAI 互換 API（SubQ など）を指すエイリアスでは、あわせて「画像入力（vision）」も「あり」にしてください。
-- OpenCode 上のプロバイダ表示名は「LiteLLM」になります。
-- 思考の強さは、Ollama なら自動で選択肢に出ます。それ以外の上流では、エイリアス編集の「モデル情報」で設定します。
-- llmgw は先頭ターゲットの上流モデル名も返します。OpenCode はこれを models.dev のカタログと照合し、llmgw が申告していない項目を補います。カタログに一致すると、OpenCode の表示名はエイリアス名ではなくカタログのモデル名になります。上流名がカタログと違うときは「カタログ上のモデル名」を設定してください。
+- コンテキスト長などの判定は、下の `lmstudio` と同じです。
+- 上流から判定できない項目は「不明」として返します。画像入力は OpenCode が models.dev のカタログで補い、カタログにもなければ非対応とみなします。PDF 入力はカタログでは補われず、llmgw が「あり」と返したときだけ使えます。クラウドの OpenAI 互換 API（SubQ など）で PDF を使うなら、エイリアス編集の「モデル情報」で「画像入力（vision）」と「PDF入力」を両方設定してください。片方だけだと、OpenCode はもう片方を非対応とみなします。
+- 思考の強さは、Ollama なら自動で選択肢に出ます。それ以外の上流では「モデル情報」で設定します。
+- llmgw は先頭ターゲットの上流モデル名も返し、OpenCode はこれをカタログとの照合に使います。一致すると、OpenCode の表示名はエイリアス名ではなくカタログのモデル名になります。上流名がカタログと違うときは「カタログ上のモデル名」を設定してください。
+- プロバイダーキーが `litellm` のとき、OpenCode 上のプロバイダ表示名は「LiteLLM」になります。
+
+エイリアスの設定について:
+
+- **Ollama のモデルでは `num_ctx` を設定し、「コンテキスト長を超えたとき」を「エラーにする」にすることを勧めます。** 既定では Ollama が古い履歴を黙って切り捨てるため、OpenCode は会話の圧縮が必要なことに気づけません。
+- OpenCode はエイリアス名で動作を変えることがあります。該当する名前には、エイリアス編集画面で注意を表示します（保存はできます）。
+
+  | エイリアス名 | OpenCode の動作 |
+  |---|---|
+  | `gpt-` を含み、`oss` も `gpt-4` も含まない | ファイル編集に `edit` / `write` ではなく `patch` ツールを使う |
+  | `mistral`、`devstral`、`codestral`、`pixtral`、`mixtral` を含む | ツール呼び出しIDを9文字に切り詰め、ツール結果の後に `Done.` という応答を挟む |
+  | 上流が DeepSeek なのに `deepseek` を含まない | 欠けた `reasoning_content` を補わない。必要ならプロバイダの「欠けた reasoning_content を空文字で補う」を有効にする |
 
 #### `lmstudio`
 
