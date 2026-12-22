@@ -109,7 +109,7 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 | `POST /providers/{id}/ollama/unload` `{model}` | モデルをメモリから降ろす（`keep_alive: 0`。204） |
 | `GET/POST /aliases`、`GET/PATCH/DELETE /aliases/{id}` | エイリアス。`targets` は配列の順が優先順で、要素は `{provider_id, upstream_model}` か、別のエイリアスを指す `{alias_id}`／`{alias: "名前"}`（応答の `type` は `provider`／`alias`）。自分自身や循環する参照は 400、他のエイリアスから参照されているエイリアスの削除は 409。`effective` はエイリアス参照を展開した後の試行順で、経由したエイリアスを `via_alias` に入れる。`effective` に実効タイムアウトと継承元が入る。`fallback_on_queue`（`bool`、`null` は継承＝しない）は、空き枠のないプロバイダのターゲットを待たずに飛ばす設定（最後のターゲットでは待つ。`effective` にも実効値が入る）。`model_info`（`{"context_length": 正の整数, "tools": bool, "vision": bool, "pdf": bool}`、各キーは `null` か省略で自動判定。`pdf` の自動判定は常に `false`）は `/api/v1/models`・`/v1/model/info` で返す値の上書き |
 | `GET/PATCH /settings` | 設定。時間は ms で指定する |
-| `GET /logs`、`GET /logs/{id}`、`GET /logs/export` | ログ。絞り込みは `from`、`to`、`key_id`、`alias`、`status`（`200`/`4xx`/`5xx`/`error`）、`q`、`limit`、`before_id` |
+| `GET /logs`、`GET /logs/{id}`、`GET /logs/export` | ログ。絞り込みは `from`、`to`、`key_id`、`alias`、`status`（`200`/`4xx`/`5xx`/`error`）、`session_id`（`x-opencode-session` ヘッダの値。完全一致）、`q`、`limit`、`before_id` |
 | `GET /audit-logs?limit=&before_id=` | 監査ログ |
 | `POST /playground/{APIパス}?key_id=N` | 指定したキーとして API を実行する。`key_id` を省くと管理者として全エイリアスを使える |
 | `GET /backup` | DB のバックアップをダウンロードする |

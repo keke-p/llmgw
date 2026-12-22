@@ -36,6 +36,7 @@ type LogRow struct {
 	CompletionTokens    *int      `json:"completion_tokens"`
 	ClientIP            string    `json:"client_ip"`
 	UserAgent           string    `json:"user_agent"`
+	SessionID           string    `json:"session_id"`
 	RequestBody         *string   `json:"-"`
 	ResponseBody        *string   `json:"-"`
 	UpstreamRequestBody *string   `json:"-"`
@@ -46,7 +47,7 @@ const logCols = `id, created_at, key_id, key_name, alias, provider_id, upstream_
 	inbound_format, upstream_format, passthrough, stream, status_code, error, queue_ms, latency_ms,
 	ttft_ms, timeout_phase, cancelled_by_client, interrupted, attempts_json, prompt_tokens,
 	completion_tokens, client_ip, user_agent, request_body, response_body, upstream_request_body,
-	body_truncated`
+	body_truncated, session_id`
 
 // InsertLogs writes rows in one transaction.
 func (s *Store) InsertLogs(ctx context.Context, rows []*LogRow) error {
@@ -59,8 +60,8 @@ func (s *Store) InsertLogs(ctx context.Context, rows []*LogRow) error {
 		provider_id, upstream_model, endpoint, inbound_format, upstream_format, passthrough, stream,
 		status_code, error, queue_ms, latency_ms, ttft_ms, timeout_phase, cancelled_by_client, interrupted,
 		attempts_json, prompt_tokens, completion_tokens, client_ip, user_agent, request_body, response_body,
-		upstream_request_body, body_truncated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		upstream_request_body, body_truncated, session_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -71,7 +72,7 @@ func (s *Store) InsertLogs(ctx context.Context, rows []*LogRow) error {
 			boolInt(r.Passthrough), boolInt(r.Stream), r.StatusCode, nullStr(r.Error), r.QueueMS, r.LatencyMS,
 			r.TTFTMS, nullStr(r.TimeoutPhase), boolInt(r.CancelledByClient), boolInt(r.Interrupted),
 			nullStr(r.AttemptsJSON), r.PromptTokens, r.CompletionTokens, nullStr(r.ClientIP), nullStr(r.UserAgent),
-			r.RequestBody, r.ResponseBody, r.UpstreamRequestBody, boolInt(r.BodyTruncated)); err != nil {
+			r.RequestBody, r.ResponseBody, r.UpstreamRequestBody, boolInt(r.BodyTruncated), nullStr(r.SessionID)); err != nil {
 			return err
 		}
 	}
@@ -80,21 +81,22 @@ func (s *Store) InsertLogs(ctx context.Context, rows []*LogRow) error {
 
 func scanLog(r scanner) (*LogRow, error) {
 	var (
-		l                                                          LogRow
-		created                                                    int64
-		keyName, alias, upModel, upFmt, errStr, phase, att, ip, ua sql.NullString
-		pass, stream, cancelled, interrupted, truncated            int
-		reqB, respB, upReqB                                        sql.NullString
+		l                                                                LogRow
+		created                                                          int64
+		keyName, alias, upModel, upFmt, errStr, phase, att, ip, ua, sess sql.NullString
+		pass, stream, cancelled, interrupted, truncated                  int
+		reqB, respB, upReqB                                              sql.NullString
 	)
 	if err := r.Scan(&l.ID, &created, &l.KeyID, &keyName, &alias, &l.ProviderID, &upModel, &l.Endpoint,
 		&l.InboundFormat, &upFmt, &pass, &stream, &l.StatusCode, &errStr, &l.QueueMS, &l.LatencyMS,
 		&l.TTFTMS, &phase, &cancelled, &interrupted, &att, &l.PromptTokens, &l.CompletionTokens,
-		&ip, &ua, &reqB, &respB, &upReqB, &truncated); err != nil {
+		&ip, &ua, &reqB, &respB, &upReqB, &truncated, &sess); err != nil {
 		return nil, err
 	}
 	l.CreatedAt = time.UnixMilli(created).UTC()
 	l.KeyName, l.Alias, l.UpstreamModel, l.UpstreamFormat = keyName.String, alias.String, upModel.String, upFmt.String
 	l.Error, l.TimeoutPhase, l.AttemptsJSON, l.ClientIP, l.UserAgent = errStr.String, phase.String, att.String, ip.String, ua.String
+	l.SessionID = sess.String
 	l.Passthrough, l.Stream, l.CancelledByClient, l.Interrupted, l.BodyTruncated = pass != 0, stream != 0, cancelled != 0, interrupted != 0, truncated != 0
 	str := func(v sql.NullString) *string {
 		if !v.Valid {
@@ -112,6 +114,7 @@ type LogFilter struct {
 	From, To time.Time // zero = unbounded
 	KeyID    *int64
 	Alias    string
+	Session  string // exact session ID
 	Status   string // "", "200", "2xx", "4xx", "5xx", "error"
 	Query    string // substring of request/response body
 	BeforeID int64  // paging: rows with id < BeforeID
@@ -132,6 +135,9 @@ func (f *LogFilter) where() (string, []any, error) {
 	}
 	if f.Alias != "" {
 		conds, args = append(conds, "alias = ?"), append(args, f.Alias)
+	}
+	if f.Session != "" {
+		conds, args = append(conds, "session_id = ?"), append(args, f.Session)
 	}
 	switch s := f.Status; {
 	case s == "":

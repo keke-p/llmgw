@@ -642,3 +642,74 @@ func TestUpstreamRetryAfterIsForwarded(t *testing.T) {
 		}
 	}
 }
+
+// The session ID is recorded and can be filtered on, but stays in the gateway.
+func TestSessionIDIsLoggedNotForwarded(t *testing.T) {
+	h, a := logHarness(t)
+	var forwarded []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path != "/api/show" {
+			for k, v := range r.Header {
+				if strings.Contains(strings.ToLower(k), "session") {
+					forwarded = append(forwarded, k+"="+v[0])
+				}
+			}
+		}
+		switch r.URL.Path {
+		case "/api/chat":
+			writeLines(w, ollamaText("ok"), ollamaDone)
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	h.alias("ol", tgt{h.provider("ol", "ollama", up.URL), "m"})
+	h.alias("oa", tgt{h.provider("oa", "openai_compatible", up.URL), "m"})
+	h.key = h.newKey(&store.VirtualKey{Name: "k", LogMode: store.LogFull})
+
+	post := func(path, model, session string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", h.gw.URL+path, strings.NewReader(
+			`{"model":"`+model+`","max_tokens":9,"stream":false,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Authorization", "Bearer "+h.key)
+		req.Header.Set("Content-Type", "application/json")
+		if session != "" {
+			req.Header.Set("x-opencode-session", session)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, b)
+		}
+	}
+	long := strings.Repeat("x", 300)
+	post("/v1/chat/completions", "oa", "ses_1") // passthrough
+	post("/v1/chat/completions", "ol", "ses_1")
+	post("/v1/messages", "ol", "ses_1")
+	post("/api/chat", "ol", "ses_1")
+	post("/v1/chat/completions", "oa", "ses_2")
+	post("/v1/chat/completions", "oa", long)
+	post("/v1/chat/completions", "oa", "")
+	waitLogs(t, a, 7)
+	for session, want := range map[string]int{"ses_1": 4, "ses_2": 1, "ses_": 0, long[:128]: 1} {
+		_, out := a.do("GET", "/admin/api/logs?session_id="+session, "")
+		data := out["data"].([]any)
+		if len(data) != want {
+			t.Errorf("session %.10s: %d rows, want %d", session, len(data), want)
+		}
+		for _, d := range data {
+			if got := d.(map[string]any)["session_id"]; got != session {
+				t.Errorf("session_id = %v, want %s", got, session)
+			}
+		}
+	}
+	if len(forwarded) > 0 {
+		t.Errorf("forwarded upstream: %v", forwarded)
+	}
+}

@@ -8,7 +8,9 @@ package gateway
 
 import (
 	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"llmgw/internal/chat"
@@ -74,7 +76,15 @@ type Meta struct {
 	Endpoint  string
 	ClientIP  string
 	UserAgent string
+	SessionID string
 	RawBody   []byte
+}
+
+// SessionID returns the session a client names in x-opencode-session, for the
+// request log only: request headers are never forwarded upstream.
+func SessionID(r *http.Request) string {
+	id := strings.ToValidUTF8(strings.TrimSpace(r.Header.Get("X-Opencode-Session")), "")
+	return id[:min(len(id), 128)]
 }
 
 // ChatCall is one chat request to execute.
@@ -136,6 +146,7 @@ type Record struct {
 	CompletionTokens  *int
 	ClientIP          string
 	UserAgent         string
+	SessionID         string
 
 	RequestBody         []byte
 	UpstreamRequestBody []byte

@@ -41,7 +41,7 @@ func (h *Handler) meta(r *http.Request, body []byte) gateway.Meta {
 	if h.ClientIP != nil {
 		ip = h.ClientIP(r)
 	}
-	return gateway.Meta{Endpoint: r.URL.Path, ClientIP: ip, UserAgent: r.UserAgent(), RawBody: body}
+	return gateway.Meta{Endpoint: r.URL.Path, ClientIP: ip, UserAgent: r.UserAgent(), SessionID: gateway.SessionID(r), RawBody: body}
 }
 
 func (h *Handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *gwerr.Error) {

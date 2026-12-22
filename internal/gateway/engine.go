@@ -141,7 +141,7 @@ func (e *Engine) ResolveAlias(ctx context.Context, p *Principal, model string) (
 func (e *Engine) newRecord(m Meta, p *Principal, alias string, f chat.Format, stream bool) *Record {
 	rec := &Record{
 		CreatedAt: e.Clock.Now(), Alias: alias, Endpoint: m.Endpoint, InboundFormat: f,
-		Stream: stream, ClientIP: m.ClientIP, UserAgent: m.UserAgent, RequestBody: m.RawBody,
+		Stream: stream, ClientIP: m.ClientIP, UserAgent: m.UserAgent, SessionID: m.SessionID, RequestBody: m.RawBody,
 	}
 	if p != nil {
 		rec.KeyID, rec.KeyName, rec.LogMode = p.KeyID, p.KeyName, p.LogMode

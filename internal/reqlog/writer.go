@@ -132,7 +132,7 @@ func ToRow(rec *gateway.Record, s store.Settings) *store.LogRow {
 		Passthrough: rec.Passthrough, Stream: rec.Stream, StatusCode: rec.StatusCode, Error: rec.Error,
 		TTFTMS: rec.TTFTMS, TimeoutPhase: rec.TimeoutPhase, CancelledByClient: rec.CancelledByClient,
 		Interrupted: rec.Interrupted, PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
-		ClientIP: rec.ClientIP, UserAgent: rec.UserAgent,
+		ClientIP: rec.ClientIP, UserAgent: rec.UserAgent, SessionID: rec.SessionID,
 	}
 	if rec.KeyID > 0 {
 		id := rec.KeyID

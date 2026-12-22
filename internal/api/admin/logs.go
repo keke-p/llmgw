@@ -45,7 +45,7 @@ func logFilter(r *http.Request) (store.LogFilter, error) {
 		}
 		f.KeyID = &id
 	}
-	f.Alias, f.Status, f.Query = q.Get("alias"), q.Get("status"), q.Get("q")
+	f.Alias, f.Session, f.Status, f.Query = q.Get("alias"), q.Get("session_id"), q.Get("status"), q.Get("q")
 	f.BeforeID, _ = strconv.ParseInt(q.Get("before_id"), 10, 64)
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	return f, store.ValidateLogFilter(f)

@@ -1423,6 +1423,7 @@ async function showLog(id) {
     ['トークン(入/出)', l.prompt_tokens !== null ? `${l.prompt_tokens} / ${l.completion_tokens}` : '—'],
     ['タイムアウト段階', l.timeout_phase || '—'], ['中断 / 切断', `${l.interrupted ? '中断' : '—'} / ${l.cancelled_by_client ? 'クライアント切断' : '—'}`],
     ['エラー', l.error || '—'], ['クライアント', `${l.client_ip || '—'}  ${l.user_agent || ''}`],
+    ['セッションID', h('span', { class: 'mono' }, l.session_id || '—')],
   ];
   const attempts = (l.attempts || []).length ? h('table', {}, h('thead', {}, h('tr', {}, ['#', 'プロバイダ', 'モデル', '結果', 'ステータス', '所要', 'エラー'].map((t) => h('th', {}, t)))),
     h('tbody', {}, l.attempts.map((a, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, a.provider, a.via_alias ? h('div', { class: 'muted small' }, `${a.via_alias} 経由`) : null), h('td', { class: 'mono small' }, a.upstream_model),
@@ -1444,6 +1445,7 @@ route('logs', async () => {
   const key = h('select', {}, h('option', { value: '' }, 'すべてのキー'), keys.data.map((k) => h('option', { value: k.id }, k.name)));
   const alias = h('select', {}, h('option', { value: '' }, 'すべてのエイリアス'), aliases.data.map((a) => h('option', { value: a.name }, a.name)));
   const status = h('select', {}, [['', 'すべて'], ['2xx', '2xx'], ['4xx', '4xx'], ['5xx', '5xx'], ['error', 'エラーのみ']].map(([v, l]) => h('option', { value: v }, l)));
+  const session = h('input', { class: 'mono', placeholder: 'セッションID', title: 'x-opencode-session の値（完全一致）' });
   const q = h('input', { placeholder: '本文の部分一致' });
   const result = h('div', {});
   const params = () => {
@@ -1453,6 +1455,7 @@ route('logs', async () => {
     if (key.value) p.set('key_id', key.value);
     if (alias.value) p.set('alias', alias.value);
     if (status.value) p.set('status', status.value);
+    if (session.value.trim()) p.set('session_id', session.value.trim());
     if (q.value.trim()) p.set('q', q.value.trim());
     return p;
   };
@@ -1470,7 +1473,7 @@ route('logs', async () => {
   return h('div', {},
     h('h1', {}, 'リクエストログ', h('span', { class: 'spacer' }), exportLink),
     h('form', { class: 'panel row', onsubmit: (e) => { e.preventDefault(); load(); } },
-      h('span', { class: 'small muted' }, '期間'), from, '〜', to, key, alias, status, h('div', { class: 'grow' }, q),
+      h('span', { class: 'small muted' }, '期間'), from, '〜', to, key, alias, status, session, h('div', { class: 'grow' }, q),
       h('button', { class: 'primary', type: 'submit' }, '検索')),
     result);
 });
