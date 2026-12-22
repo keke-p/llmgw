@@ -595,9 +595,15 @@ func classifyItemError(it item, at *Attempt) attemptResult {
 		return attemptResult{err: gwerr.New(http.StatusBadGateway, gwerr.API, "upstream connection failed"), fallbackable: true}
 	case errors.As(it.err, &he):
 		at.Result, at.Status = "http_error", he.Status
+		if he.ContextOverflow() {
+			return contextOverflow("upstream error (%d): %s", he.Status, he.Message)
+		}
 		return attemptResult{err: upstreamHTTPError(he), fallbackable: he.Status >= 500}
 	case errors.As(it.err, &se):
 		at.Result = "stream_error"
+		if se.ContextOverflow() {
+			return contextOverflow("upstream error: %s", se.Message)
+		}
 		return attemptResult{err: gwerr.New(http.StatusBadGateway, gwerr.API, "upstream error: %s", se.Message)}
 	case errors.Is(it.err, io.ErrUnexpectedEOF):
 		at.Result = "stream_error"
@@ -607,6 +613,15 @@ func classifyItemError(it item, at *Attempt) attemptResult {
 		at.Error = it.err.Error()
 		return attemptResult{err: gwerr.New(http.StatusBadGateway, gwerr.API, "upstream stream failed: %v", it.err)}
 	}
+}
+
+// contextOverflow is the result for a request that exceeds the model's context
+// length. Whatever status the upstream chose, it is the client's to solve (by
+// shortening the conversation): 400, and no fallback to the next target.
+func contextOverflow(format string, args ...any) attemptResult {
+	ge := gwerr.BadRequest(format, args...)
+	ge.Code = upstream.CodeContextOverflow
+	return attemptResult{err: ge}
 }
 
 // upstreamHTTPError maps an upstream HTTP error to a client-facing error.

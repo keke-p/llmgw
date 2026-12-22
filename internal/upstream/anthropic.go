@@ -130,11 +130,10 @@ func ParseAnthropicStream(r io.Reader, emit func(*chat.Event) error) error {
 			case "ping":
 				ev = nil
 			case "error":
-				msg := "unknown error"
-				if e.Error != nil {
-					msg = e.Error.Message
+				if e.Error == nil {
+					return &StreamError{Message: "unknown error"}
 				}
-				return &StreamError{Message: msg}
+				return &StreamError{Message: e.Error.Message, Code: e.Error.Type}
 			case "message_start":
 				if e.Message != nil {
 					ev.ID = e.Message.ID
@@ -218,6 +217,7 @@ func ParseAnthropicMessage(body []byte, emit func(*chat.Event) error) error {
 		StopSequence *string    `json:"stop_sequence"`
 		Usage        antUsage   `json:"usage"`
 		Error        *struct {
+			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -225,7 +225,7 @@ func ParseAnthropicMessage(body []byte, emit func(*chat.Event) error) error {
 		return fmt.Errorf("anthropic: invalid response: %w", err)
 	}
 	if m.Error != nil {
-		return &StreamError{Message: m.Error.Message}
+		return &StreamError{Message: m.Error.Message, Code: m.Error.Type}
 	}
 	n := 0
 	for _, b := range m.Content {

@@ -27,7 +27,10 @@ func (e *ConversionError) Error() string { return e.Msg }
 
 // StreamError is an error reported by upstream inside an otherwise successful
 // (200) response.
-type StreamError struct{ Message string }
+type StreamError struct {
+	Message string
+	Code    string // the upstream's error code, else its error type; may be empty
+}
 
 func (e *StreamError) Error() string { return "upstream error: " + e.Message }
 
@@ -35,6 +38,7 @@ func (e *StreamError) Error() string { return "upstream error: " + e.Message }
 type HTTPError struct {
 	Status  int
 	Message string
+	Code    string // the upstream's error code, else its error type; may be empty
 }
 
 func (e *HTTPError) Error() string {
@@ -365,12 +369,12 @@ func NewRequest(ctx context.Context, p *store.Provider, u string, body []byte) (
 // ReadHTTPError builds an HTTPError from a non-2xx response (body is consumed).
 func ReadHTTPError(resp *http.Response) *HTTPError {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	msg := strings.TrimSpace(string(b))
+	msg, code := strings.TrimSpace(string(b)), ""
 	var o struct {
 		Error json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(b, &o) == nil && len(o.Error) > 0 {
-		msg = errorMessage(o.Error)
+		msg, code = errorMessage(o.Error), errorCode(o.Error)
 	}
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
@@ -378,7 +382,7 @@ func ReadHTTPError(resp *http.Response) *HTTPError {
 	if len(msg) > 2000 {
 		msg = msg[:2000] + "..."
 	}
-	return &HTTPError{Status: resp.StatusCode, Message: msg}
+	return &HTTPError{Status: resp.StatusCode, Message: msg, Code: code}
 }
 
 // OpenAIBase normalizes an OpenAI-compatible base URL: when no path is given,

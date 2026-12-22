@@ -373,7 +373,7 @@ func parseOpenAIStream(r io.Reader, emit func(*chat.Event) error, rawFmt chat.Fo
 				return fmt.Errorf("openai: invalid stream chunk: %w", jerr)
 			}
 			if len(c.Error) > 0 && string(c.Error) != "null" {
-				return &StreamError{Message: errorMessage(c.Error)}
+				return streamError(c.Error)
 			}
 			for _, ev := range c.events(append([]byte(nil), payload...), true, rawFmt) {
 				if ev.FinishReason != "" {
@@ -406,7 +406,7 @@ func ParseOpenAIChatCompletion(body []byte, emit func(*chat.Event) error) error 
 		return fmt.Errorf("openai: invalid response: %w", err)
 	}
 	if len(c.Error) > 0 && string(c.Error) != "null" {
-		return &StreamError{Message: errorMessage(c.Error)}
+		return streamError(c.Error)
 	}
 	for _, ev := range c.events(nil, false, "") {
 		if err := emit(ev); err != nil {
