@@ -26,7 +26,7 @@
 | ファイル（PDF など） | OpenAI の `file` パート（`file_data` の data URL・生 base64、または `file_id`）と Anthropic の `document` ブロック（`base64`・`url`・`file`）を受け付け、OpenAI互換の上流へは `file` パートとして渡します。Anthropic 互換の上流へ Anthropic 形式のまま中継するときは、ブロックをそのまま渡します。Ollama はファイルを受け取れないため 400 にします。OpenAI互換の上流でも、http(s) の文書URLは 400 にします（ゲートウェイは取得しに行きません）。上流のサーバーやモデル自体がファイルに対応していない場合は、上流のエラーがそのまま返ります |
 | テキスト文書 | `text/*`、JSON、YAML、XML などテキスト系のファイルと、Anthropic の `text`・`content` ソースの `document` は、受信時にテキストに展開します。そのため上流の種類を問わず使えます。UTF-8 でないものは 400 にします |
 | 音声 | OpenAI の `input_audio` を OpenAI互換の上流へ渡します。Ollama 宛ては 400 にします |
-| 思考 | Ollama の `thinking`、OpenAI互換の `reasoning_content`／`reasoning`、Anthropic の `thinking` ブロックを相互に変換します。Anthropic 形式で `thinking` を指定しない要求は、思考オフとして扱います |
+| 思考 | Ollama の `thinking`、OpenAI互換の `reasoning_content`／`reasoning`、Anthropic の `thinking` ブロックを相互に変換します。過去のターンの思考も、OpenAI互換の上流には `reasoning_content` として送ります。Anthropic 形式で `thinking` を指定しない要求は、思考オフとして扱います |
 | `stop_reason` | `end_turn`／`max_tokens`／`tool_use`／`stop_sequence` と、`stop`／`length`／`tool_calls` を対応付けます |
 | `/api/generate` → OpenAI互換 | system と user のチャットに変換します。`template`・`context`・`raw`・`suffix` は 400 にします |
 | `/v1/completions` → Ollama | `/api/generate`（`prompt`/`suffix`）に変換し、既定で `think:false` を送ります |

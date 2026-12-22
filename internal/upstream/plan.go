@@ -197,7 +197,7 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 		if err != nil {
 			return nil, err
 		}
-		body, err := BuildOpenAIChat(req, model)
+		body, err := BuildOpenAIChat(req, model, p.FillReasoningContent)
 		if err != nil {
 			return nil, err
 		}

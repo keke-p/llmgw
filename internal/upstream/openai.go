@@ -40,6 +40,8 @@ type oaOutMessage struct {
 	Name       string          `json:"name,omitempty"`
 	ToolCalls  []oaOutToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
+	// ReasoningContent is the assistant's earlier thinking (nil = not sent).
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
 }
 
 type oaOutToolCall struct {
@@ -82,8 +84,9 @@ var passthroughOptions = map[string]string{
 }
 
 // BuildOpenAIChat converts a common request to an OpenAI Chat Completions body
-// (always streaming, with usage).
-func BuildOpenAIChat(req *chat.Request, model string) ([]byte, error) {
+// (always streaming, with usage). fillReasoning sends reasoning_content on every
+// assistant message, empty where there was none.
+func BuildOpenAIChat(req *chat.Request, model string, fillReasoning bool) ([]byte, error) {
 	body := map[string]any{
 		"model":          model,
 		"stream":         true,
@@ -100,6 +103,9 @@ func BuildOpenAIChat(req *chat.Request, model string) ([]byte, error) {
 		om := oaOutMessage{Role: m.Role, ToolCallID: m.ToolCallID}
 		if m.Role != "tool" {
 			om.Name = m.Name
+		}
+		if m.Role == "assistant" && (m.Reasoning != "" || fillReasoning) {
+			om.ReasoningContent = &m.Reasoning
 		}
 		if !m.HasMedia() {
 			om.Content = m.Text()

@@ -67,7 +67,7 @@ func TestBuildOpenAIChat(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := BuildOpenAIChat(c.req, "m")
+			got, err := BuildOpenAIChat(c.req, "m", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestBuildOpenAIChat(t *testing.T) {
 func TestBuildOpenAIChatRemoteFileRejected(t *testing.T) {
 	req := &chat.Request{Messages: []chat.Message{{Role: "user", Content: []chat.Part{
 		{Type: "file", File: &chat.File{URL: "https://x/a.pdf", MediaType: "application/pdf"}}}}}}
-	_, err := BuildOpenAIChat(req, "m")
+	_, err := BuildOpenAIChat(req, "m", false)
 	var ce *ConversionError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ConversionError, got %v", err)

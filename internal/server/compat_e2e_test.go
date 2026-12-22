@@ -519,3 +519,40 @@ func TestContextLengthFallsBackToTrainedMaximum(t *testing.T) {
 		t.Errorf("max_input_tokens = %v", n)
 	}
 }
+
+// Earlier thinking survives the conversion from the other formats.
+func TestReasoningReachesOpenAIUpstream(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&got)
+		writeSSE(w, `{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`, `[DONE]`)
+	}))
+	defer up.Close()
+	p := h.provider("ds", "openai_compatible", up.URL)
+	h.alias("claude-sonnet-4-5", tgt{p, "deepseek-chat"})
+	h.alias("local", tgt{p, "deepseek-chat"})
+	check := func(name string) {
+		t.Helper()
+		m := got["messages"].([]any)[1].(map[string]any)
+		if m["reasoning_content"] != "because" {
+			t.Errorf("%s: assistant message = %v", name, m)
+		}
+	}
+	h.mustPost("/v1/messages", `{"model":"claude-sonnet-4-5","max_tokens":10,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[
+		{"role":"user","content":"a"},
+		{"role":"assistant","content":[{"type":"thinking","thinking":"because","signature":""},{"type":"text","text":"b"}]},
+		{"role":"user","content":"c"}]}`)
+	check("anthropic")
+	h.mustPost("/api/chat", `{"model":"local","messages":[{"role":"user","content":"a"},
+		{"role":"assistant","content":"b","thinking":"because"},{"role":"user","content":"c"}]}`)
+	check("ollama")
+	// With fill_reasoning_content, turns without thinking get an empty field.
+	h.exec(`UPDATE providers SET fill_reasoning_content = 1`)
+	h.mustPost("/api/chat", `{"model":"local","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"},{"role":"user","content":"c"}]}`)
+	for i, want := range []any{nil, "", nil} {
+		if v := got["messages"].([]any)[i].(map[string]any)["reasoning_content"]; v != want {
+			t.Errorf("filled: messages[%d].reasoning_content = %v, want %v", i, v, want)
+		}
+	}
+}
