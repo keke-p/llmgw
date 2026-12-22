@@ -40,7 +40,7 @@ func ErrorBody(e *gwerr.Error) []byte {
 
 // WriteError writes an Anthropic-format error response.
 func WriteError(w http.ResponseWriter, e *gwerr.Error) {
-	e.SetRetryAfter(w.Header())
+	e.SetRetryHeaders(w.Header())
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.Status)
 	_, _ = w.Write(ErrorBody(e))

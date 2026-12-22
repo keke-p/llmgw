@@ -74,8 +74,15 @@ func fmtDur(d time.Duration) string {
 	return d.String()
 }
 
-// SetRetryAfter writes the Retry-After header when applicable.
-func (e *Error) SetRetryAfter(h http.Header) {
+// SetRetryHeaders writes the headers that tell clients whether and when to
+// retry.
+func (e *Error) SetRetryHeaders(h http.Header) {
+	switch e.Phase {
+	case PhaseTTFT, PhaseIdle, PhaseMaxDuration:
+		// The model is too slow for the limit. A retry would most likely repeat
+		// the same expensive generation.
+		h.Set("X-Should-Retry", "false")
+	}
 	if e.RetryAfter > 0 {
 		secs := int64((e.RetryAfter + time.Second - 1) / time.Second)
 		h.Set("Retry-After", fmt.Sprint(secs))

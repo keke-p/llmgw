@@ -644,7 +644,7 @@ func upstreamHTTPError(he *upstream.HTTPError) *gwerr.Error {
 
 func (e *Engine) writeChatError(out *output, sink Sink, stream bool, ge *gwerr.Error) {
 	if !out.committed {
-		ge.SetRetryAfter(out.w.Header())
+		ge.SetRetryHeaders(out.w.Header())
 		out.w.Header().Set("Content-Type", "application/json")
 		out.status, out.committed = ge.Status, true
 		out.w.WriteHeader(ge.Status)

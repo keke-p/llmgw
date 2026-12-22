@@ -25,7 +25,7 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 	fail := func(ge *gwerr.Error) {
 		rec.StatusCode, rec.Error, rec.TimeoutPhase = ge.Status, ge.Message, ge.Phase
 		rec.ResponseBody = c.Sink.ErrorBody(ge)
-		ge.SetRetryAfter(w.Header())
+		ge.SetRetryHeaders(w.Header())
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(ge.Status)
 		_, _ = w.Write(c.Sink.ErrorBody(ge))

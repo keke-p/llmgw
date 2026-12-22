@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"llmgw/internal/store"
 )
@@ -577,5 +579,34 @@ func TestReasoningReachesOpenAIUpstream(t *testing.T) {
 		if v := got["messages"].([]any)[i].(map[string]any)["reasoning_content"]; v != want {
 			t.Errorf("filled: messages[%d].reasoning_content = %v, want %v", i, v, want)
 		}
+	}
+}
+
+// ---- retries ----
+
+func TestTimeoutTellsClientNotToRetry(t *testing.T) {
+	for _, c := range []struct {
+		setting string
+		lines   []string
+	}{
+		{"ttft_timeout_ms", nil},
+		{"idle_timeout_ms", []string{ollamaText("part")}},
+		{"max_duration_ms", nil},
+	} {
+		t.Run(c.setting, func(t *testing.T) {
+			h := newHarness(t)
+			up, _, _ := blockingUpstream(c.lines...)
+			defer up.Close()
+			h.alias("local", tgt{h.provider("ol", "ollama", up.URL), "m"})
+			h.onlyTimeouts(map[string]any{c.setting: 20_000})
+			ch := h.postAsync(context.Background(), "/v1/chat/completions", body(""))
+			h.waitTimers(1)
+			h.clock.Advance(20 * time.Second)
+			resp := waitResp(t, ch)
+			defer resp.Body.Close()
+			if resp.StatusCode != 504 || resp.Header.Get("x-should-retry") != "false" {
+				t.Errorf("%d x-should-retry = %q", resp.StatusCode, resp.Header.Get("x-should-retry"))
+			}
+		})
 	}
 }
