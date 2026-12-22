@@ -344,7 +344,9 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 	}()
 
 	rec.ProviderID, rec.UpstreamModel = t.Provider.ID, t.UpstreamModel
-	plan, err := upstream.PlanChat(t.Provider, t.UpstreamModel, c.Inbound, prm)
+	plan, err := upstream.PlanChat(t.Provider, t.UpstreamModel, c.Inbound, prm, func() *upstream.ThinkSupport {
+		return e.Shows.Get(parent, t.Provider, t.UpstreamModel).Thinking()
+	})
 	if err != nil {
 		at.Result = "conversion_error"
 		var ce *upstream.ConversionError

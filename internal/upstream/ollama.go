@@ -45,8 +45,9 @@ type olToolCall struct {
 }
 
 // BuildOllamaChat converts a common request to an Ollama /api/chat body
-// (always streaming).
-func BuildOllamaChat(req *chat.Request, model string) ([]byte, error) {
+// (always streaming). think describes the model's thinking controls (nil =
+// unknown).
+func BuildOllamaChat(req *chat.Request, model string, think *ThinkSupport) ([]byte, error) {
 	out := olChatRequest{Model: model, Stream: true, KeepAlive: req.KeepAlive}
 
 	toolNames := map[string]string{} // tool_call_id -> function name
@@ -92,7 +93,7 @@ func BuildOllamaChat(req *chat.Request, model string) ([]byte, error) {
 
 	out.Options = ollamaOptions(req)
 	out.Format = ollamaFormat(req)
-	out.Think = ollamaThink(req)
+	out.Think = think.thinkFor(req.Think)
 	return json.Marshal(out)
 }
 
@@ -130,20 +131,6 @@ func ollamaFormat(req *chat.Request) json.RawMessage {
 		return req.ResponseFormat.Schema
 	}
 	return nil
-}
-
-func ollamaThink(req *chat.Request) json.RawMessage {
-	if req.Think == nil {
-		return nil
-	}
-	switch {
-	case !req.Think.Enabled:
-		return json.RawMessage(`false`)
-	case req.Think.Effort != "":
-		b, _ := json.Marshal(req.Think.Effort)
-		return b
-	}
-	return json.RawMessage(`true`)
 }
 
 // argsObject turns a JSON-text arguments string into a JSON object for Ollama.
@@ -325,8 +312,8 @@ type olGenerateRequest struct {
 
 // BuildOllamaGenerate converts a prompt-style request (OpenAI /v1/completions)
 // to an Ollama /api/generate body.
-func BuildOllamaGenerate(req *chat.Request, model string) ([]byte, error) {
-	think := ollamaThink(req)
+func BuildOllamaGenerate(req *chat.Request, model string, support *ThinkSupport) ([]byte, error) {
+	think := support.thinkFor(req.Think)
 	if think == nil {
 		// Text completions have no reasoning channel; do not let thinking models
 		// spend the token budget on hidden reasoning.

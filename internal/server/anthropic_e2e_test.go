@@ -30,6 +30,10 @@ func TestAnthropicViaOllamaConversion(t *testing.T) {
 	h := newHarness(t)
 	var got map[string]any
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" { // asked for the model's thinking controls
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/api/chat" {
 			t.Errorf("path = %s", r.URL.Path)
 		}

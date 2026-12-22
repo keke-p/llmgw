@@ -215,7 +215,7 @@ func TestPlanChat(t *testing.T) {
 	}
 	for _, c := range cases {
 		p := &store.Provider{Type: c.ptype, BaseURL: "http://o:11434"}
-		plan, err := PlanChat(p, "m", &Inbound{Format: c.inFmt, Req: req, Raw: raw}, nil)
+		plan, err := PlanChat(p, "m", &Inbound{Format: c.inFmt, Req: req, Raw: raw}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

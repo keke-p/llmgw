@@ -63,6 +63,7 @@
 - `supports_vision` と `supports_pdf_input` の `null` は「不明」です。上流から判定できず、手動設定もないときに返します。PDF は、Ollama なら `false`、それ以外は手動設定がなければ `null` です。
 - 思考の項目は、判定できたときか手動設定があるときだけ返します。
   - Ollama の `/api/show` に `thinking` オブジェクトがあれば、その `values` と `default` に従います。`none` は、思考を止められるモデルでだけ選択肢に入ります。オン・オフだけのモデルの選択肢は `none` と `high` です。
+  - 送信時は、要求された `reasoning_effort` をモデルの対応値のうち最も近いものに丸めます。オン・オフだけのモデルには `true` か `false` を送ります。対応値が分からなければ `low`、`medium`、`high` に丸めます。思考に対応しないモデルには、オンの指定を送りません（Ollama が 400 を返すため）。Ollama 形式のパススルーでは丸めません。
   - `thinking` オブジェクトがなければ `capabilities` で判定し、選択肢は `none` と `high` にします（gpt-oss は `low`、`medium`、`high`）。
 - `max_output_tokens` と `base_model` は手動設定があるときだけ返します（`max_output_tokens` は、なければ `null`）。
 - 手動設定はエイリアスの `model_info` で行います。キーは `context_length`、`max_output_tokens`、`tools`、`vision`、`pdf`、`reasoning`、`reasoning_efforts`（文字列の配列）、`default_reasoning_effort`、`base_model` です。別のエイリアスを経由するターゲットには、参照先の設定が引き継がれます。

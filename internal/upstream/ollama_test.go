@@ -91,7 +91,7 @@ func TestBuildOllamaChat(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := BuildOllamaChat(c.req, "m")
+			got, err := BuildOllamaChat(c.req, "m", nil)
 			if c.err {
 				var ce *ConversionError
 				if !errors.As(err, &ce) {

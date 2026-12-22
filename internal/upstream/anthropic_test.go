@@ -127,7 +127,7 @@ func TestPlanAnthropicPassthrough(t *testing.T) {
 	in := &Inbound{Format: chat.FormatAnthropic, Req: &chat.Request{}, Raw: raw,
 		Header: map[string][]string{"Anthropic-Beta": {"x"}, "X-Api-Key": {"client-key"}}}
 	p := &store.Provider{Type: store.ProviderOllama, BaseURL: "http://o", SupportsAnthropic: true, APIKey: "up"}
-	plan, err := PlanChat(p, "qwen", in, nil)
+	plan, err := PlanChat(p, "qwen", in, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,13 +141,13 @@ func TestPlanAnthropicPassthrough(t *testing.T) {
 
 	// An explicit thinking setting is kept.
 	in.Raw = map[string]json.RawMessage{"model": json.RawMessage(`"c"`), "thinking": json.RawMessage(`{"type":"enabled","budget_tokens":1024}`)}
-	plan, _ = PlanChat(p, "qwen", in, nil)
+	plan, _ = PlanChat(p, "qwen", in, nil, nil)
 	assertJSONEqual(t, plan.Body, `{"model":"qwen","stream":true,"thinking":{"type":"enabled","budget_tokens":1024}}`)
 	in.Raw = raw
 
 	// Without supports_anthropic the request is converted.
 	p.SupportsAnthropic = false
-	plan, _ = PlanChat(p, "qwen", in, nil)
+	plan, _ = PlanChat(p, "qwen", in, nil, nil)
 	if plan.Passthrough || plan.Format != chat.FormatOllama {
 		t.Errorf("conversion plan = %+v", plan)
 	}
