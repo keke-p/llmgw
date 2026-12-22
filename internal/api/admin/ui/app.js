@@ -954,6 +954,27 @@ async function runMediaTest(kind, alias, out) {
     answer !== null ? h('details', {}, h('summary', { class: 'small' }, '応答の JSON'), h('pre', {}, pretty(raw))) : null));
 }
 
+// aliasNameNotes lists what OpenCode does differently because of an alias name:
+// it only sees that name, not the upstream model. upstreams are
+// {provider, model} pairs. (Checked against OpenCode v2.6.7.)
+function aliasNameNotes(name, upstreams) {
+  const n = name.toLowerCase();
+  const notes = [];
+  if (n.includes('gpt-') && !n.includes('oss') && !n.includes('gpt-4')) {
+    notes.push('名前に「gpt-」が含まれるため、OpenCode はファイル編集に edit / write ではなく patch ツールを使います。GPT 以外のモデルでは編集に失敗しやすくなることがあります。');
+  }
+  const mistral = ['mistral', 'devstral', 'codestral', 'pixtral', 'mixtral'].find((f) => n.includes(f));
+  if (mistral) {
+    notes.push(`名前に「${mistral}」が含まれるため、OpenCode はツール呼び出しIDを9文字に切り詰め、ツール結果の後にユーザーの発言が続くときは「Done.」という応答を挟みます。Mistral 系以外のモデルでは避けてください。`);
+  }
+  const deepseek = upstreams.some(({ provider: p, model }) => p && p.type === 'openai_compatible' && !p.fill_reasoning_content &&
+    (p.base_url.toLowerCase().includes('deepseek') || model.toLowerCase().includes('deepseek')));
+  if (n && deepseek && !n.includes('deepseek')) {
+    notes.push('上流は DeepSeek のようですが、名前に「deepseek」が含まれないため、OpenCode は欠けた reasoning_content を補いません。ツールを使う会話がエラーになる場合は、プロバイダの「欠けた reasoning_content を空文字で補う」を有効にしてください。');
+  }
+  return notes;
+}
+
 async function editAlias(a, providers, allAliases = []) {
   const isNew = !a;
   a = a || { name: '', description: '', enabled: true, targets: [], params: {}, model_info: {}, fallback_on_ttft_timeout: null, fallback_on_queue: null, effective: [] };
@@ -1068,8 +1089,19 @@ async function editAlias(a, providers, allAliases = []) {
       ? '保存後に使えます。'
       : '保存済みの設定でこのエイリアスに小さな画像／PDF を送り、応答を表示します（管理者として実行し、リクエストログに残ります）。結果は自動では反映しないので、見て上の「画像入力」「PDF入力」を設定してください。上流によっては利用料がかかります。'),
     mediaOut);
+  // Notes on the name never block saving.
+  const nameNotes = h('div', {});
+  const syncNotes = () => {
+    const ups = [...list.children].map((r) => r.getValue()).flatMap((t) => {
+      if (!t.alias_id) return [{ provider: providers.find((p) => p.id === t.provider_id), model: t.upstream_model }];
+      const target = otherAliases.find((x) => x.id === t.alias_id);
+      return ((target && target.effective) || []).map((e) => ({ provider: providers.find((p) => p.id === e.provider_id), model: e.upstream_model }));
+    });
+    nameNotes.replaceChildren(...aliasNameNotes(name.value, ups).map((t) => h('p', { class: 'warn-text' }, t)));
+  };
   const body = h('div', {}, datalists,
     h('div', { class: 'grid2' }, field('公開モデル名', name, 'コロン可（name:tag）。Ollama クライアントからは :latest 省略可'), field('説明', desc)),
+    nameNotes,
     h('label', { class: 'check mb12' }, enabled, '有効'),
     h('h2', {}, 'ターゲット（上から順に試行。接続失敗・応答開始前の5xxで次へフォールバック）'),
     list, h('button', { class: 'small', onclick: () => addRow(null) }, '+ ターゲットを追加'),
@@ -1106,6 +1138,8 @@ async function editAlias(a, providers, allAliases = []) {
       field('最大出力トークン', miMaxOut, tokenHint + '未申告だと、OpenCode はカタログの値か 32K を使います'),
       field('カタログ上のモデル名（base_model）', miBase, '上流のモデル名が models.dev と違うときの手がかり。例: deepseek/deepseek-chat')),
     mediaTestBox);
+  ['input', 'change', 'click'].forEach((ev) => body.addEventListener(ev, syncNotes));
+  syncNotes();
   const payload = () => {
     const p = {};
     const parse = (ta) => { try { return ta.getValue(); } catch (e) { throw new Error('パラメータの JSON が不正です: ' + e.message); } };
