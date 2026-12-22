@@ -32,6 +32,9 @@ type Show struct {
 	Details      struct {
 		Family string `json:"family"`
 	} `json:"details"`
+	// ServingContextLength is the context length Ollama is configured to run the
+	// model with (recent versions; 0 = unknown).
+	ServingContextLength int `json:"serving_context_length"`
 	// ThinkingControls is sent by recent Ollama versions, and only for models
 	// whose controls Ollama knows. Values holds booleans and level names.
 	ThinkingControls *struct {

@@ -52,6 +52,9 @@ type API struct {
 	// Dispatch serves an API request (path) as the given principal; used by
 	// the Playground.
 	Dispatch func(w http.ResponseWriter, r *http.Request, p *gateway.Principal, path string)
+	// GuessedContexts returns the aliases (by ID) whose reported context length
+	// is only the model's trained maximum.
+	GuessedContexts func(ctx context.Context) (map[int64]int, error)
 	// BackupDir holds temporary backup files (the database directory).
 	BackupDir string
 	// WebAuthnRPID overrides the passkey relying party ID (default: the host

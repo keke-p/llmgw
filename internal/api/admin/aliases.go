@@ -18,6 +18,7 @@ import (
 func (a *API) registerAliases(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/aliases", a.protected(a.listAliases))
 	mux.HandleFunc("POST /admin/api/aliases", a.protected(a.createAlias))
+	mux.HandleFunc("GET /admin/api/aliases/guessed-contexts", a.protected(a.guessedContexts))
 	mux.HandleFunc("GET /admin/api/aliases/{id}", a.protected(a.getAlias))
 	mux.HandleFunc("PATCH /admin/api/aliases/{id}", a.protected(a.updateAlias))
 	mux.HandleFunc("DELETE /admin/api/aliases/{id}", a.protected(a.deleteAlias))
@@ -119,6 +120,16 @@ func (a *API) listAliases(w http.ResponseWriter, r *http.Request, _ *actor) {
 		out = append(out, a.aliasToJSON(r.Context(), al, s))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+// guessedContexts is separate from the alias list because it asks the upstreams.
+func (a *API) guessedContexts(w http.ResponseWriter, r *http.Request, _ *actor) {
+	m, err := a.GuessedContexts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": m})
 }
 
 func (a *API) loadAlias(w http.ResponseWriter, r *http.Request) (*store.Alias, bool) {

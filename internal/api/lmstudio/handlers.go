@@ -75,6 +75,9 @@ type described struct {
 	// VisionKnown: the model's image support was detected or set manually, as
 	// opposed to assumed.
 	VisionKnown bool
+	// ContextGuessed: the context length is the model's trained maximum, which
+	// Ollama may not actually use.
+	ContextGuessed bool
 	// Think is the detected thinking support (nil = unknown).
 	Think *upstream.ThinkSupport
 }
@@ -105,6 +108,11 @@ func (h *Handler) describeAll(w http.ResponseWriter, r *http.Request) ([]describ
 		}
 		aliases = append(aliases, full)
 	}
+	return h.describeEach(ctx, aliases), true
+}
+
+// describeEach describes the aliases concurrently, keeping their order.
+func (h *Handler) describeEach(ctx context.Context, aliases []*store.Alias) []described {
 	out := make([]described, len(aliases))
 	var wg sync.WaitGroup
 	for i, a := range aliases {
@@ -115,7 +123,7 @@ func (h *Handler) describeAll(w http.ResponseWriter, r *http.Request) ([]describ
 		}()
 	}
 	wg.Wait()
-	return out, true
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -141,7 +149,7 @@ func (h *Handler) describe(ctx context.Context, a *store.Alias) described {
 		t := a.Targets[0]
 		switch t.Provider.Type {
 		case store.ProviderOllama:
-			d.Model = h.fromOllama(ctx, a, t)
+			d.Model, d.ContextGuessed = h.fromOllama(ctx, a, t)
 			if show := h.Engine.Shows.Get(ctx, t.Provider, t.UpstreamModel); show != nil {
 				d.VisionKnown = len(show.Capabilities) > 0
 				d.Think = show.Thinking()
@@ -155,7 +163,33 @@ func (h *Handler) describe(ctx context.Context, a *store.Alias) described {
 	}
 	applyOverrides(d.Model, d.Info)
 	d.VisionKnown = d.VisionKnown || d.Info.Vision != nil
+	d.ContextGuessed = d.ContextGuessed && d.Info.ContextLength == nil && d.Model["type"] != "embedding"
 	return d
+}
+
+// GuessedContexts returns, by alias ID, the context lengths reported to clients
+// that are only the model's trained maximum. If Ollama runs the model with
+// less, clients notice too late that a conversation no longer fits.
+func (h *Handler) GuessedContexts(ctx context.Context) (map[int64]int, error) {
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	list, err := h.Engine.Store.ListAliases(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	var aliases []*store.Alias
+	for _, a := range list {
+		if full, err := h.Engine.Store.ResolveAlias(ctx, a.Name); err == nil && len(full.Targets) > 0 {
+			aliases = append(aliases, full)
+		}
+	}
+	out := map[int64]int{}
+	for _, d := range h.describeEach(ctx, aliases) {
+		if d.ContextGuessed {
+			out[d.Alias.ID] = toInt(d.Model["max_context_length"])
+		}
+	}
+	return out, nil
 }
 
 // baseModel is an entry with no upstream metadata. Tool use is assumed (an
@@ -190,7 +224,8 @@ func applyOverrides(m Model, o store.ModelInfo) {
 
 // ---- Ollama ------------------------------------------------------------------
 
-func (h *Handler) fromOllama(ctx context.Context, a *store.Alias, t store.Target) Model {
+// fromOllama also reports whether the context length is only a guess.
+func (h *Handler) fromOllama(ctx context.Context, a *store.Alias, t store.Target) (Model, bool) {
 	m := baseModel(a.Name)
 	caps := m["capabilities"].(map[string]any)
 
@@ -220,13 +255,14 @@ func (h *Handler) fromOllama(ctx context.Context, a *store.Alias, t store.Target
 	if ctxLen == 0 {
 		ctxLen = h.runningContext(ctx, t)
 	}
+	guessed := ctxLen == 0 && trained > 0 && show.ServingContextLength != trained
 	if trained > 0 && (ctxLen == 0 || ctxLen > trained) {
 		ctxLen = trained // Ollama clamps num_ctx to the trained length
 	}
 	if ctxLen > 0 {
 		m["max_context_length"] = ctxLen
 	}
-	return m
+	return m, guessed
 }
 
 // aliasNumCtx returns num_ctx from the alias parameter rules (override first).

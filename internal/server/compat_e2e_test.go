@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"llmgw/internal/store"
 )
 
 // Compatibility with clients that decide how to talk to a model from its
@@ -67,7 +69,6 @@ var thinkingShows = map[string]string{
 	"off":      `{"capabilities":["completion","tools"],"thinking":{"values":[false],"default":false}}`,
 	"old":      `{"capabilities":["completion","tools","thinking"]}`, // Ollama without the "thinking" object
 	"nothink":  `{"capabilities":["completion","tools"]}`,
-	"longctx":  `{"capabilities":["completion","tools"],"model_info":{"general.architecture":"q","q.context_length":262144}}`,
 	"metaless": `{}`,
 }
 
@@ -508,14 +509,36 @@ func TestAdminProviderAdjustments(t *testing.T) {
 	}
 }
 
-// Without num_ctx the trained maximum is reported although Ollama may
-// run the model with less. The response stays; the admin UI is to warn.
-func TestContextLengthFallsBackToTrainedMaximum(t *testing.T) {
-	h := newHarness(t)
-	up := showUpstream(t, thinkingShows, nil)
-	h.alias("a", tgt{h.provider("ol", "ollama", up.URL), "longctx"})
+// Without num_ctx the trained maximum is reported although Ollama may run the
+// model with less; the admin UI points that out.
+func TestGuessedContextLength(t *testing.T) {
+	const model = `"capabilities":["completion"],"model_info":{"general.architecture":"q","q.context_length":262144}`
+	up := showUpstream(t, map[string]string{
+		"m":          `{` + model + `}`,
+		"modelfile":  `{"parameters":"num_ctx 8192",` + model + `}`,
+		"serving":    `{"serving_context_length":262144,` + model + `}`,
+		"serves8k":   `{"serving_context_length":8192,` + model + `}`,
+		"embeddings": `{"capabilities":["embedding"],"model_info":{"general.architecture":"q","q.context_length":2048}}`,
+	}, nil)
+	h, a := newAdminHarness(t, nil)
+	a.login(adminPassword)
+	h.key = h.newKey(&store.VirtualKey{Name: "k"})
+	ol := h.provider("ol", "ollama", up.URL)
+	guessed := h.alias("guessed", tgt{ol, "m"})
+	serves8k := h.alias("serves8k", tgt{ol, "serves8k"})
+	h.alias("modelfile", tgt{ol, "modelfile"})
+	h.alias("serving", tgt{ol, "serving"})
+	h.alias("embeddings", tgt{ol, "embeddings"})
+	h.exec(`UPDATE aliases SET params_json = '{"overrides":{"num_ctx":4096}}' WHERE id = ?`, h.alias("param", tgt{ol, "m"}))
+	h.exec(`UPDATE aliases SET model_info_json = '{"context_length":4096}' WHERE id = ?`, h.alias("manual", tgt{ol, "m"}))
+
+	_, out := a.do("GET", "/admin/api/aliases/guessed-contexts", "")
+	want := map[string]any{itoa(guessed): 262144.0, itoa(serves8k): 262144.0}
+	if !reflect.DeepEqual(out["data"], want) {
+		t.Errorf("guessed = %v, want %v", out, want)
+	}
 	got, _ := liteLLMInfo(t, h)
-	if n := got["a"]["model_info"].(map[string]any)["max_input_tokens"]; n != 262144.0 {
+	if n := got["guessed"]["model_info"].(map[string]any)["max_input_tokens"]; n != 262144.0 {
 		t.Errorf("max_input_tokens = %v", n)
 	}
 }

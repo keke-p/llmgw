@@ -96,6 +96,7 @@ curl -s "${H[@]}" $B/admin/api/keys -d '{"name":"open-webui","allowed_aliases":[
 | `POST /keys/{id}/rotate` `{grace_minutes}` | 再発行（猶予0〜10080分） |
 | `POST /keys/{id}/disable`、`/enable` | 無効化と有効化 |
 | `GET/POST /providers`、`GET/PATCH/DELETE /providers/{id}` | プロバイダ。`api_key` は書き込み専用で、`null` を送ると削除。エイリアスが使っているプロバイダの削除は 409。`use_max_tokens` と `fill_reasoning_content`（既定はどちらも `false`）は OpenAI 互換の上流への送信を調整する。前者は `max_completion_tokens` を `max_tokens` に改名し（両方あれば前者の値を使う）、後者は `reasoning_content` のない assistant メッセージに空文字を補う |
+| `GET /aliases/guessed-contexts` | コンテキスト長が推定値（学習時の最大長）のエイリアスを `{"data": {"<エイリアスID>": 長さ}}` で返す。上流に問い合わせる。`num_ctx` などで実際の値が分かるもの、手動設定があるものは含まない |
 | `POST /providers/{id}/test` | 疎通確認。`{"apply_anthropic": true}` を送ると、検出した Anthropic 互換かどうかを設定に反映する |
 | `GET /providers/{id}/ollama/models` | Ollama の `/api/tags` に、ロード中のモデルの情報（`loaded`：`size_vram`、`expires_at`。ロードされていなければ `null`）を加えて返す。種別が `ollama` でないプロバイダは 400 |
 | `GET /providers/{id}/ollama/show?model=` | `/api/show` の結果（`tensors` を除く） |

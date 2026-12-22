@@ -151,6 +151,9 @@ func (s *Server) routes() {
 		ClientIP:     func(r *http.Request) string { return clientIP(r, s.cfg.TrustedProxies) },
 		HTTPClient:   s.engine.Client,
 		Dispatch:     s.dispatchAs,
+
+		GuessedContexts: lm.GuessedContexts,
+
 		BackupDir:    filepath.Dir(s.cfg.DBPath),
 		WebAuthnRPID: s.cfg.WebAuthnRPID,
 	}

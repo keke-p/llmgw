@@ -791,9 +791,17 @@ route('ollama', async (idParam) => {
 
 route('aliases', async () => {
   const [aliases, prov] = await Promise.all([api('GET', '/aliases'), api('GET', '/providers')]);
+  // Filled in later: this asks the upstreams, which may be slow or down.
+  const ctxNotes = Object.fromEntries(aliases.data.map((a) => [a.id, h('div', { class: 'small' })]));
+  api('GET', '/aliases/guessed-contexts').then((res) => {
+    for (const [id, n] of Object.entries(res.data)) {
+      if (ctxNotes[id]) ctxNotes[id].replaceChildren(badge('num_ctx の設定を推奨', 'warn'), ' ',
+        h('span', { class: 'muted' }, `コンテキスト長は推定値（学習時の最大 ${fmtTokens(n)}）。実際の値が小さいと、クライアントの圧縮が間に合いません`));
+    }
+  }).catch(() => {});
   const rows = aliases.data.map((a) => h('tr', {},
     h('td', {}, h('strong', { class: 'mono' }, a.name), a.enabled ? null : [' ', badge('無効')],
-      a.description ? h('div', { class: 'small muted' }, a.description) : null),
+      a.description ? h('div', { class: 'small muted' }, a.description) : null, ctxNotes[a.id]),
     h('td', {}, a.targets.map((t, i) => h('div', { class: 'small' }, `${i + 1}. `, t.type === 'alias'
       ? [badge('エイリアス'), ' ', h('span', { class: 'mono' }, t.alias_name), t.alias_enabled ? null : [' ', badge('エイリアス無効', 'warn')]]
       : [h('span', {}, t.provider_name), ' → ', h('span', { class: 'mono' }, t.upstream_model), t.provider_enabled ? null : [' ', badge('プロバイダ無効', 'warn')]]))),
