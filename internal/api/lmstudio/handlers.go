@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"llmgw/internal/api/openai"
 	"llmgw/internal/gateway"
 	"llmgw/internal/gwerr"
+	"llmgw/internal/modelmeta"
 	"llmgw/internal/params"
 	"llmgw/internal/store"
 	"llmgw/internal/upstream"
@@ -31,10 +31,7 @@ type Authenticator func(r *http.Request) (*gateway.Principal, *gwerr.Error)
 
 const (
 	listTimeout = 10 * time.Second // whole request; OpenCode gives up after 15s
-	callTimeout = 5 * time.Second  // one upstream metadata call
-	showTTL     = 5 * time.Minute  // Ollama /api/show (rarely changes)
 	listTTL     = 30 * time.Second // Ollama /api/ps, LM Studio /api/v1/models
-	failTTL     = 30 * time.Second // retry interval after an upstream failure
 )
 
 // Handler serves GET /api/v1/models and GET /v1/model/info.
@@ -42,7 +39,7 @@ type Handler struct {
 	Engine *gateway.Engine
 	Auth   Authenticator
 
-	cache    cache
+	cache    modelmeta.Cache
 	mu       sync.Mutex
 	observed map[string]int // provider/model -> context length last seen in Ollama /api/ps
 }
@@ -75,6 +72,11 @@ type described struct {
 	Alias *store.Alias
 	Model Model
 	Info  store.ModelInfo
+	// VisionKnown: the model's image support was detected or set manually, as
+	// opposed to assumed.
+	VisionKnown bool
+	// Think is the detected thinking support (nil = unknown).
+	Think *upstream.ThinkSupport
 }
 
 // describeAll authenticates the request and describes every usable alias the
@@ -109,7 +111,7 @@ func (h *Handler) describeAll(w http.ResponseWriter, r *http.Request) ([]describ
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = described{Alias: a, Model: h.Describe(ctx, a), Info: effectiveInfo(a)}
+			out[i] = h.describe(ctx, a)
 		}()
 	}
 	wg.Wait()
@@ -132,23 +134,28 @@ func effectiveInfo(a *store.Alias) store.ModelInfo {
 	return a.ModelInfo
 }
 
-// Describe builds the list entry for an alias from its first target.
-func (h *Handler) Describe(ctx context.Context, a *store.Alias) Model {
-	var m Model
+// describe builds the list entry for an alias from its first target.
+func (h *Handler) describe(ctx context.Context, a *store.Alias) described {
+	d := described{Alias: a, Info: effectiveInfo(a)}
 	if len(a.Targets) > 0 {
 		t := a.Targets[0]
 		switch t.Provider.Type {
 		case store.ProviderOllama:
-			m = h.fromOllama(ctx, a, t)
+			d.Model = h.fromOllama(ctx, a, t)
+			if show := h.Engine.Shows.Get(ctx, t.Provider, t.UpstreamModel); show != nil {
+				d.VisionKnown = len(show.Capabilities) > 0
+				d.Think = show.Thinking()
+			}
 		case store.ProviderOpenAICompatible:
-			m = h.fromLMStudio(ctx, a, t)
+			d.Model, d.VisionKnown = h.fromLMStudio(ctx, a, t)
 		}
 	}
-	if m == nil {
-		m = baseModel(a.Name)
+	if d.Model == nil {
+		d.Model = baseModel(a.Name)
 	}
-	applyOverrides(m, effectiveInfo(a))
-	return m
+	applyOverrides(d.Model, d.Info)
+	d.VisionKnown = d.VisionKnown || d.Info.Vision != nil
+	return d
 }
 
 // baseModel is an entry with no upstream metadata. Tool use is assumed (an
@@ -183,49 +190,20 @@ func applyOverrides(m Model, o store.ModelInfo) {
 
 // ---- Ollama ------------------------------------------------------------------
 
-type ollamaShow struct {
-	Parameters   string         `json:"parameters"`
-	ModelInfo    map[string]any `json:"model_info"`
-	Capabilities []string       `json:"capabilities"`
-	Details      struct {
-		Family string `json:"family"`
-	} `json:"details"`
-}
-
 func (h *Handler) fromOllama(ctx context.Context, a *store.Alias, t store.Target) Model {
 	m := baseModel(a.Name)
 	caps := m["capabilities"].(map[string]any)
 
-	v, _ := h.cache.get("show\x00"+strconv.FormatInt(t.Provider.ID, 10)+"\x00"+t.UpstreamModel, h.now(), showTTL,
-		func() (any, bool) {
-			cctx, cancel := context.WithTimeout(ctx, callTimeout)
-			defer cancel()
-			q, _ := json.Marshal(map[string]any{"model": t.UpstreamModel})
-			b, err := upstream.Call(cctx, h.Engine.Client, t.Provider, http.MethodPost, "/api/show", q)
-			if err != nil {
-				h.Engine.Log.Warn("lmstudio models: upstream /api/show failed", "provider", t.Provider.Name, "model", t.UpstreamModel, "err", err)
-				return nil, false
-			}
-			var s ollamaShow
-			if err := json.Unmarshal(b, &s); err != nil {
-				return nil, false
-			}
-			return &s, true
-		})
-	show, _ := v.(*ollamaShow)
+	show := h.Engine.Shows.Get(ctx, t.Provider, t.UpstreamModel)
 
 	var trained int
 	if show != nil {
-		if len(show.Capabilities) > 0 && !slices.Contains(show.Capabilities, "completion") {
+		if len(show.Capabilities) > 0 && !show.Has("completion") {
 			m["type"] = "embedding"
 		}
-		caps["trained_for_tool_use"] = slices.Contains(show.Capabilities, "tools")
-		caps["vision"] = slices.Contains(show.Capabilities, "vision")
-		arch, _ := show.ModelInfo["general.architecture"].(string)
-		if arch == "" {
-			arch = show.Details.Family
-		}
-		if arch != "" {
+		caps["trained_for_tool_use"] = show.Has("tools")
+		caps["vision"] = show.Has("vision")
+		if arch := show.Architecture(); arch != "" {
 			m["architecture"] = arch
 			trained = toInt(show.ModelInfo[arch+".context_length"])
 		}
@@ -282,8 +260,8 @@ func parameterInt(text, name string) int {
 // length does not flip when the model is unloaded.
 func (h *Handler) runningContext(ctx context.Context, t store.Target) int {
 	pid := strconv.FormatInt(t.Provider.ID, 10)
-	v, _ := h.cache.get("ps\x00"+pid, h.now(), listTTL, func() (any, bool) {
-		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	v, _ := h.cache.Get("ps\x00"+pid, h.now(), listTTL, func() (any, bool) {
+		cctx, cancel := context.WithTimeout(ctx, modelmeta.CallTimeout)
 		defer cancel()
 		b, err := upstream.Call(cctx, h.Engine.Client, t.Provider, http.MethodGet, "/api/ps", nil)
 		if err != nil {
@@ -329,10 +307,11 @@ func (h *Handler) runningContext(ctx context.Context, t store.Target) int {
 
 // fromLMStudio relays the upstream's LM Studio model entry under the alias
 // name. Upstreams without the LM Studio API (llama.cpp, vLLM, ...) get the
-// base entry.
-func (h *Handler) fromLMStudio(ctx context.Context, a *store.Alias, t store.Target) Model {
-	v, _ := h.cache.get("lms\x00"+strconv.FormatInt(t.Provider.ID, 10), h.now(), listTTL, func() (any, bool) {
-		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+// base entry (nil). The second result reports whether the upstream says if the
+// model reads images.
+func (h *Handler) fromLMStudio(ctx context.Context, a *store.Alias, t store.Target) (Model, bool) {
+	v, _ := h.cache.Get("lms\x00"+strconv.FormatInt(t.Provider.ID, 10), h.now(), listTTL, func() (any, bool) {
+		cctx, cancel := context.WithTimeout(ctx, modelmeta.CallTimeout)
 		defer cancel()
 		u := upstream.ServerRoot(t.Provider.BaseURL) + "/api/v1/models"
 		b, err := upstream.CallURL(cctx, h.Engine.Client, t.Provider, http.MethodGet, u, nil)
@@ -353,10 +332,13 @@ func (h *Handler) fromLMStudio(ctx context.Context, a *store.Alias, t store.Targ
 
 	for _, up := range list {
 		if matchesLMS(up, t.UpstreamModel) {
-			return sanitize(up, a.Name)
+			c, _ := up["capabilities"].(map[string]any)
+			_, vision := c["vision"].(bool)
+			_, adapter := up["has_vision_adapter"].(bool)
+			return sanitize(up, a.Name), vision || (c == nil && adapter)
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func matchesLMS(up map[string]any, model string) bool {
@@ -461,51 +443,4 @@ func toInt(v any) int {
 		return 0
 	}
 	return int(f)
-}
-
-// cache memoizes upstream metadata. Concurrent callers of a missing key wait
-// for a single fetch.
-type cache struct {
-	mu sync.Mutex
-	m  map[string]*cacheEntry
-}
-
-type cacheEntry struct {
-	done    chan struct{}
-	expires time.Time
-	val     any
-}
-
-// get returns the cached value for key, fetching it when missing or expired.
-// Successful results live for ttl, failures for failTTL (with a nil value).
-func (c *cache) get(key string, now time.Time, ttl time.Duration, fetch func() (any, bool)) (any, bool) {
-	c.mu.Lock()
-	if c.m == nil {
-		c.m = map[string]*cacheEntry{}
-	}
-	if e, ok := c.m[key]; ok {
-		select {
-		case <-e.done:
-			if now.Before(e.expires) {
-				c.mu.Unlock()
-				return e.val, e.val != nil
-			}
-		default:
-			c.mu.Unlock()
-			<-e.done
-			return e.val, e.val != nil
-		}
-	}
-	e := &cacheEntry{done: make(chan struct{})}
-	c.m[key] = e
-	c.mu.Unlock()
-
-	val, ok := fetch()
-	if ok {
-		e.val, e.expires = val, now.Add(ttl)
-	} else {
-		e.expires = now.Add(failTTL)
-	}
-	close(e.done)
-	return e.val, ok
 }

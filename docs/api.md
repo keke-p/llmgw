@@ -51,13 +51,21 @@
 キーで使える有効なエイリアスと対応機能を、LiteLLM の `/v1/model/info` と同じ形で返します。一覧の取得専用です（OpenCode の `litellm` プロバイダ向け）。キーがない・無効なら 401（OpenAI 形式のエラー）を返します。
 
 ```json
-{"data": [{"model_name": "subq-savant-1.4", "model_info": {"mode": "chat",
-  "max_input_tokens": 4194304, "max_output_tokens": null, "supports_function_calling": true,
-  "supports_vision": true, "supports_pdf_input": true}}]}
+{"data": [{"model_name": "qwen", "litellm_params": {"model": "qwen3:8b"},
+  "model_info": {"mode": "chat", "max_input_tokens": 32768, "max_output_tokens": null,
+  "supports_function_calling": true, "supports_vision": false, "supports_pdf_input": false,
+  "supports_reasoning": true, "reasoning_effort_levels": ["none", "high"], "default_reasoning_effort": "high"}}]}
 ```
 
 - 値は `/api/v1/models` と同じ判定で作ります。`mode` は埋め込み専用モデルなら `embedding`、それ以外は `chat` です。`max_input_tokens` は判定できなければ `null` です。
-- `supports_pdf_input` は上流から判定できないため、エイリアスの `model_info.pdf` が `true` のときだけ `true` になります。
+- 複数のターゲットを持つエイリアスでは、先頭のターゲットだけを申告します。
+- `litellm_params.model` は先頭ターゲットの上流モデル名です。キーの利用者に見えます。上流の URL、プロバイダ名、キーは返しません。
+- `supports_vision` と `supports_pdf_input` の `null` は「不明」です。上流から判定できず、手動設定もないときに返します。PDF は、Ollama なら `false`、それ以外は手動設定がなければ `null` です。
+- 思考の項目は、判定できたときか手動設定があるときだけ返します。
+  - Ollama の `/api/show` に `thinking` オブジェクトがあれば、その `values` と `default` に従います。`none` は、思考を止められるモデルでだけ選択肢に入ります。オン・オフだけのモデルの選択肢は `none` と `high` です。
+  - `thinking` オブジェクトがなければ `capabilities` で判定し、選択肢は `none` と `high` にします（gpt-oss は `low`、`medium`、`high`）。
+- `max_output_tokens` と `base_model` は手動設定があるときだけ返します（`max_output_tokens` は、なければ `null`）。
+- 手動設定はエイリアスの `model_info` で行います。キーは `context_length`、`max_output_tokens`、`tools`、`vision`、`pdf`、`reasoning`、`reasoning_efforts`（文字列の配列）、`default_reasoning_effort`、`base_model` です。別のエイリアスを経由するターゲットには、参照先の設定が引き継がれます。
 
 ## 管理API（`/admin/api`）
 

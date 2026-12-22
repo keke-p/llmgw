@@ -80,13 +80,49 @@ type ModelInfo struct {
 	ContextLength *int  `json:"context_length,omitempty"`
 	Tools         *bool `json:"tools,omitempty"`
 	Vision        *bool `json:"vision,omitempty"`
-	// PDF is PDF file input. No upstream reports it, so nil means false.
+	// PDF is PDF file input. No upstream reports it.
 	PDF *bool `json:"pdf,omitempty"`
+
+	// The fields below are reported only by /v1/model/info.
+	Reasoning              *bool    `json:"reasoning,omitempty"`
+	ReasoningEfforts       []string `json:"reasoning_efforts,omitempty"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
+	MaxOutputTokens        *int     `json:"max_output_tokens,omitempty"`
+	// BaseModel is the model's name in public catalogs, for upstreams that use
+	// a different one.
+	BaseModel string `json:"base_model,omitempty"`
 }
 
-// IsZero reports whether no override is set.
-func (m ModelInfo) IsZero() bool {
-	return m.ContextLength == nil && m.Tools == nil && m.Vision == nil && m.PDF == nil
+// merge returns m with every field outer sets taking precedence.
+func (m ModelInfo) merge(outer ModelInfo) ModelInfo {
+	if outer.ContextLength != nil {
+		m.ContextLength = outer.ContextLength
+	}
+	if outer.Tools != nil {
+		m.Tools = outer.Tools
+	}
+	if outer.Vision != nil {
+		m.Vision = outer.Vision
+	}
+	if outer.PDF != nil {
+		m.PDF = outer.PDF
+	}
+	if outer.Reasoning != nil {
+		m.Reasoning = outer.Reasoning
+	}
+	if len(outer.ReasoningEfforts) > 0 {
+		m.ReasoningEfforts = outer.ReasoningEfforts
+	}
+	if outer.DefaultReasoningEffort != "" {
+		m.DefaultReasoningEffort = outer.DefaultReasoningEffort
+	}
+	if outer.MaxOutputTokens != nil {
+		m.MaxOutputTokens = outer.MaxOutputTokens
+	}
+	if outer.BaseModel != "" {
+		m.BaseModel = outer.BaseModel
+	}
+	return m
 }
 
 func (m ModelInfo) encode() string {
@@ -262,18 +298,7 @@ func MergeAlias(outer, inner *Alias) *Alias {
 		m.FallbackOnQueue = outer.FallbackOnQueue
 	}
 	m.Params = prm.Merge(outer.Params, inner.Params)
-	if outer.ModelInfo.ContextLength != nil {
-		m.ModelInfo.ContextLength = outer.ModelInfo.ContextLength
-	}
-	if outer.ModelInfo.Tools != nil {
-		m.ModelInfo.Tools = outer.ModelInfo.Tools
-	}
-	if outer.ModelInfo.Vision != nil {
-		m.ModelInfo.Vision = outer.ModelInfo.Vision
-	}
-	if outer.ModelInfo.PDF != nil {
-		m.ModelInfo.PDF = outer.ModelInfo.PDF
-	}
+	m.ModelInfo = inner.ModelInfo.merge(outer.ModelInfo)
 	return &m
 }
 

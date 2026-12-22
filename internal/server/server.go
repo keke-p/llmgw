@@ -24,6 +24,7 @@ import (
 	"llmgw/internal/health"
 	"llmgw/internal/keys"
 	"llmgw/internal/limits"
+	"llmgw/internal/modelmeta"
 	"llmgw/internal/reqlog"
 	"llmgw/internal/store"
 	"llmgw/internal/version"
@@ -72,6 +73,7 @@ func New(cfg *config.Config, db *sql.DB, log *slog.Logger, opts ...Option) *Serv
 		o(s)
 	}
 	s.engine.Limits = limits.NewRegistry(s.engine.Clock)
+	s.engine.Shows = &modelmeta.Shows{Client: s.engine.Client, Clock: s.engine.Clock, Log: log}
 	s.keys = keys.NewService(s.store, s.engine.Clock, log)
 	s.reqlog = reqlog.NewWriter(s.store, log, s.engine.Clock)
 	s.health = &health.Checker{Store: s.store, Client: s.engine.Client, Clock: s.engine.Clock, Log: log}

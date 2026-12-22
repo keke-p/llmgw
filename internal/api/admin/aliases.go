@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -147,7 +148,9 @@ var aliasFields = map[string]bool{
 }
 
 // ValidateModelInfo checks the alias model metadata overrides:
-// {"context_length": positive integer | null, "tools" / "vision" / "pdf": bool | null}.
+// {"context_length": positive integer | null, "tools" / "vision" / "pdf" / "reasoning": bool | null,
+// "reasoning_efforts": [string], "default_reasoning_effort": string,
+// "max_output_tokens": positive integer | null, "base_model": string}.
 // A null or missing key means "detect from the upstream".
 func ValidateModelInfo(raw json.RawMessage) (store.ModelInfo, error) {
 	var mi store.ModelInfo
@@ -163,13 +166,37 @@ func ValidateModelInfo(raw json.RawMessage) (store.ModelInfo, error) {
 			continue
 		}
 		switch k {
-		case "context_length":
+		case "context_length", "max_output_tokens":
 			var n int
 			if err := json.Unmarshal(v, &n); err != nil || n <= 0 {
-				return mi, errors.New("model_info.context_length must be a positive integer or null")
+				return mi, errors.New("model_info." + k + " must be a positive integer or null")
 			}
-			mi.ContextLength = &n
-		case "tools", "vision", "pdf":
+			if k == "context_length" {
+				mi.ContextLength = &n
+			} else {
+				mi.MaxOutputTokens = &n
+			}
+		case "reasoning_efforts":
+			if err := json.Unmarshal(v, &mi.ReasoningEfforts); err != nil {
+				return mi, errors.New("model_info.reasoning_efforts must be an array of strings or null")
+			}
+			for i, e := range mi.ReasoningEfforts {
+				if e == "" || strings.TrimSpace(e) != e || slices.Contains(mi.ReasoningEfforts[:i], e) {
+					return mi, errors.New("model_info.reasoning_efforts must be distinct names without surrounding spaces")
+				}
+			}
+		case "default_reasoning_effort", "base_model":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return mi, errors.New("model_info." + k + " must be a string or null")
+			}
+			s = strings.TrimSpace(s)
+			if k == "base_model" {
+				mi.BaseModel = s
+			} else {
+				mi.DefaultReasoningEffort = s
+			}
+		case "tools", "vision", "pdf", "reasoning":
 			var b bool
 			if err := json.Unmarshal(v, &b); err != nil {
 				return mi, errors.New("model_info." + k + " must be a boolean or null")
@@ -179,12 +206,17 @@ func ValidateModelInfo(raw json.RawMessage) (store.ModelInfo, error) {
 				mi.Tools = &b
 			case "vision":
 				mi.Vision = &b
+			case "reasoning":
+				mi.Reasoning = &b
 			default:
 				mi.PDF = &b
 			}
 		default:
-			return mi, errors.New("unknown model_info key " + strconv.Quote(k) + " (use context_length, tools, vision, pdf)")
+			return mi, errors.New("unknown model_info key " + strconv.Quote(k) + " (use context_length, max_output_tokens, tools, vision, pdf, reasoning, reasoning_efforts, default_reasoning_effort, base_model)")
 		}
+	}
+	if d := mi.DefaultReasoningEffort; d != "" && len(mi.ReasoningEfforts) > 0 && !slices.Contains(mi.ReasoningEfforts, d) {
+		return mi, errors.New("model_info.default_reasoning_effort must be one of reasoning_efforts")
 	}
 	return mi, nil
 }

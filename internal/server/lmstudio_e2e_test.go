@@ -322,7 +322,7 @@ func TestLiteLLMModelInfo(t *testing.T) {
 		"savant": {"mode": "chat", "max_input_tokens": 4194304.0, "supports_function_calling": true,
 			"supports_vision": true, "supports_pdf_input": true},
 		"plain": {"mode": "chat", "max_input_tokens": nil, "supports_function_calling": true,
-			"supports_vision": false, "supports_pdf_input": false},
+			"supports_vision": nil, "supports_pdf_input": nil}, // unknown, not unsupported
 	}
 	for name, fields := range want {
 		for k, v := range fields {

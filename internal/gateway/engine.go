@@ -17,6 +17,7 @@ import (
 	"llmgw/internal/clock"
 	"llmgw/internal/gwerr"
 	"llmgw/internal/limits"
+	"llmgw/internal/modelmeta"
 	"llmgw/internal/params"
 	"llmgw/internal/store"
 	"llmgw/internal/timeouts"
@@ -36,6 +37,8 @@ type Engine struct {
 	ClientWriteTimeout time.Duration
 	// Limits enforces key and provider max_concurrency (nil = unlimited).
 	Limits *limits.Registry
+	// Shows provides Ollama model metadata.
+	Shows *modelmeta.Shows
 }
 
 // acquire takes a concurrency slot, waiting FIFO up to timeout. The wait is

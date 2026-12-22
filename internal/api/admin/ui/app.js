@@ -1025,8 +1025,13 @@ async function editAlias(a, providers, allAliases = []) {
     h('option', { value: x, selected: String(v ?? '') === x ? 'selected' : null }, l)));
   const miTools = triSelect(mi.tools);
   const miVision = triSelect(mi.vision);
-  const miPdf = h('select', {}, [['', '自動（なし）'], ['true', 'あり'], ['false', 'なし']].map(([x, l]) =>
+  const miPdf = h('select', {}, [['', '自動'], ['true', 'あり'], ['false', 'なし']].map(([x, l]) =>
     h('option', { value: x, selected: String(mi.pdf ?? '') === x ? 'selected' : null }, l)));
+  const miReason = triSelect(mi.reasoning);
+  const miEfforts = h('input', { class: 'mono', value: (mi.reasoning_efforts || []).join(', '), placeholder: '自動' });
+  const miEffortDef = h('input', { class: 'mono', value: mi.default_reasoning_effort || '', placeholder: '自動' });
+  const miMaxOut = h('input', { class: 'mono', value: fmtTokens(mi.max_output_tokens), placeholder: '未申告' });
+  const miBase = h('input', { class: 'mono', value: mi.base_model || '', placeholder: '未申告' });
   const triValue = (sel) => (sel.value === '' ? null : sel.value === 'true');
   const mediaOut = h('div', { class: 'mt8' });
   const mediaBtn = (kind) => h('button', { class: 'small', type: 'button', disabled: isNew ? 'disabled' : null,
@@ -1066,8 +1071,15 @@ async function editAlias(a, providers, allAliases = []) {
     h('div', { class: 'grid2' },
       field('コンテキスト長（トークン）', miCtx, tokenHint + '空欄なら自動（Ollama: エイリアス／Modelfile の num_ctx → 実行中の値 → 学習時の最大長）'),
       field('ツール呼び出し', miTools, '自動: Ollama は capabilities、LM Studio は trained_for_tool_use から判定'),
-      field('画像入力（vision）', miVision),
-      field('PDF入力', miPdf, '上流から判定できないため、自動は「なし」。LiteLLM互換の /v1/model/info でのみ返す')),
+      field('画像入力（vision）', miVision, '上流から判定できないとき、/v1/model/info では「不明」（null）として返します'),
+      field('PDF入力', miPdf, '自動: Ollama は「なし」、それ以外は「不明」。/v1/model/info でのみ返します。OpenCode は、画像が不明のまま PDF だけを設定すると画像を「なし」とみなすので、画像入力もあわせて設定してください')),
+    h('p', { class: 'muted small' }, '以下は /v1/model/info でのみ返します。'),
+    h('div', { class: 'grid2' },
+      field('思考（reasoning）', miReason, '自動: Ollama は /api/show から判定。それ以外は未申告'),
+      field('思考の強さの選択肢', miEfforts, 'カンマ区切り。例: none, low, high。OpenAI互換の上流には、選んだ値が reasoning_effort としてそのまま届きます'),
+      field('既定の強さ', miEffortDef),
+      field('最大出力トークン', miMaxOut, tokenHint + '未申告だと、OpenCode はカタログの値か 32K を使います'),
+      field('カタログ上のモデル名（base_model）', miBase, '上流のモデル名が models.dev と違うときの手がかり。例: deepseek/deepseek-chat')),
     mediaTestBox);
   const payload = () => {
     const p = {};
@@ -1095,7 +1107,10 @@ async function editAlias(a, providers, allAliases = []) {
       fallback_on_ttft_timeout: fb.value === '' ? null : fb.value === 'true',
       fallback_on_queue: fbQueue.value === '' ? null : fbQueue.value === 'true', params: p,
       model_info: { context_length: parseTokens(miCtx.value, 'モデル情報のコンテキスト長'),
-        tools: triValue(miTools), vision: triValue(miVision), pdf: triValue(miPdf) } };
+        tools: triValue(miTools), vision: triValue(miVision), pdf: triValue(miPdf), reasoning: triValue(miReason),
+        reasoning_efforts: miEfforts.value.split(',').map((x) => x.trim()).filter(Boolean),
+        default_reasoning_effort: miEffortDef.value.trim() || null,
+        max_output_tokens: parseTokens(miMaxOut.value, '最大出力トークン'), base_model: miBase.value.trim() || null } };
   };
   const res = await modal(isNew ? 'エイリアスを追加' : `エイリアスを編集: ${a.name}`, body, [
     { label: 'キャンセル' },
