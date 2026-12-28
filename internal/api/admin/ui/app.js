@@ -1512,8 +1512,9 @@ const endpointGroups = [
     ['—', '/admin/api/...', '管理 REST API（ログインセッションが必要）', false]] },
 ];
 
-function copyable(text) {
-  return [h('code', { class: 'mono' }, text), h('button', { class: 'small', onclick: () => copy(text) }, 'コピー')];
+// copyable shows text with a button that copies value (text itself by default).
+function copyable(text, value = text) {
+  return [h('code', { class: 'mono' }, text), h('button', { class: 'small', title: `${value} をコピー`, onclick: () => copy(value) }, 'コピー')];
 }
 
 route('endpoints', async () => {
@@ -1525,7 +1526,7 @@ route('endpoints', async () => {
     h('table', {}, h('thead', {}, h('tr', {}, ['メソッド', 'パス', '内容', '認証'].map((t) => h('th', {}, t)))),
       h('tbody', {}, g.rows.map(([m, path, desc, auth]) => h('tr', {},
         h('td', {}, badge(m)),
-        h('td', { class: 'mono' }, path),
+        h('td', {}, h('div', { class: 'row' }, copyable(path, origin + path.replace(/\.\.\.$/, '')))),
         h('td', {}, desc),
         h('td', {}, auth ? badge('キー必須', 'warn') : h('span', { class: 'muted small' }, '不要'))))))));
   const curl = [`curl ${origin}/v1/chat/completions`, '-H "Authorization: Bearer $LLMGW_KEY"',
