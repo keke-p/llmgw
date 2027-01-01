@@ -29,7 +29,9 @@ type Show struct {
 	Parameters   string         `json:"parameters"`
 	ModelInfo    map[string]any `json:"model_info"`
 	Capabilities []string       `json:"capabilities"`
-	Details      struct {
+	// Parser is Ollama's built-in output parser for the model ("" = none).
+	Parser  string `json:"parser"`
+	Details struct {
 		Family string `json:"family"`
 	} `json:"details"`
 	// ServingContextLength is the context length Ollama is configured to run the
@@ -103,6 +105,14 @@ func (s *Show) Thinking() *upstream.ThinkSupport {
 		return &upstream.ThinkSupport{Supported: true, Levels: []string{"low", "medium", "high"}}
 	}
 	return &upstream.ThinkSupport{Supported: true, Off: true, Guessed: true}
+}
+
+// Model returns what building a request needs to know, or nil when unknown.
+func (s *Show) Model() *upstream.OllamaModel {
+	if s == nil {
+		return nil
+	}
+	return &upstream.OllamaModel{Think: s.Thinking(), ToolLogprobs: s.Parser != ""}
 }
 
 // Shows caches /api/show responses.

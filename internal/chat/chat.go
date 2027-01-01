@@ -300,6 +300,10 @@ type Event struct {
 	FinishReason string
 	StopSequence string
 	Usage        *Usage
+	// Progress is the number of tokens upstream reported generating in this
+	// chunk (0 = not reported). They need not be visible in the event: Ollama
+	// withholds a tool call until it is complete.
+	Progress int
 	// ID / Model / Created are upstream response metadata (optional).
 	ID      string
 	Created int64
@@ -320,8 +324,8 @@ type ToolCallDelta struct {
 }
 
 // IsToken reports whether the event carries generated output (content, reasoning
-// or tool calls). Only such events count for TTFT / idle detection; empty
-// keepalive-like chunks do not.
+// or tool calls). Empty keepalive-like chunks do not; see IsProgress for tokens
+// that were generated but not delivered yet.
 func (e *Event) IsToken() bool {
 	return e.Content != "" || e.Reasoning != "" || len(e.ToolCalls) > 0
 }
@@ -329,6 +333,12 @@ func (e *Event) IsToken() bool {
 // IsTerminal reports whether the event carries end-of-generation information.
 func (e *Event) IsTerminal() bool {
 	return e.FinishReason != "" || e.Usage != nil
+}
+
+// IsProgress reports whether the event only shows that upstream is generating:
+// tokens were produced, but their text is still withheld.
+func (e *Event) IsProgress() bool {
+	return e.Progress > 0 && !e.IsToken() && !e.IsTerminal()
 }
 
 // Clone returns a copy of the request that can be modified (messages slice

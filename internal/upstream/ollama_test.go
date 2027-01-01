@@ -19,9 +19,11 @@ func TestBuildOllamaChat(t *testing.T) {
 		req  *chat.Request
 		want string // JSON (compared structurally)
 		err  bool
+		info *OllamaModel
 	}{
 		{
 			name: "text with options",
+			info: &OllamaModel{ToolLogprobs: true}, // no tools: no logprobs
 			req: &chat.Request{
 				Messages:    []chat.Message{{Role: "system", Content: []chat.Part{chat.TextPart("be brief")}}, {Role: "user", Content: []chat.Part{chat.TextPart("hi")}}},
 				Temperature: ptr(0.2), MaxTokens: ptr(64), Stop: []string{"END"},
@@ -55,6 +57,7 @@ func TestBuildOllamaChat(t *testing.T) {
 		},
 		{
 			name: "tool round trip",
+			info: &OllamaModel{ToolLogprobs: true},
 			req: &chat.Request{
 				Messages: []chat.Message{
 					{Role: "user", Content: []chat.Part{chat.TextPart("weather?")}},
@@ -63,14 +66,22 @@ func TestBuildOllamaChat(t *testing.T) {
 				},
 				Tools: []chat.Tool{{Name: "get_weather", Description: "d", Parameters: json.RawMessage(`{"type":"object"}`)}},
 			},
-			want: `{"model":"m","stream":true,
+			want: `{"model":"m","stream":true,"logprobs":true,
 				"messages":[{"role":"user","content":"weather?"},
 					{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Tokyo"}}}]},
 					{"role":"tool","content":"sunny","tool_name":"get_weather"}],
 				"tools":[{"type":"function","function":{"name":"get_weather","description":"d","parameters":{"type":"object"}}}]}`,
 		},
 		{
+			name: "no logprobs with tools for a model without a parser",
+			info: &OllamaModel{},
+			req:  &chat.Request{Messages: []chat.Message{{Role: "user"}}, Tools: []chat.Tool{{Name: "f"}}},
+			want: `{"model":"m","stream":true,"messages":[{"role":"user","content":""}],
+				"tools":[{"type":"function","function":{"name":"f"}}]}`,
+		},
+		{
 			name: "tool_choice none drops tools",
+			info: &OllamaModel{ToolLogprobs: true},
 			req: &chat.Request{Messages: []chat.Message{{Role: "user"}}, Tools: []chat.Tool{{Name: "f"}},
 				ToolChoice: &chat.ToolChoice{Mode: "none"}},
 			want: `{"model":"m","stream":true,"messages":[{"role":"user","content":""}]}`,
@@ -91,7 +102,7 @@ func TestBuildOllamaChat(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := BuildOllamaChat(c.req, "m", nil)
+			got, err := BuildOllamaChat(c.req, "m", c.info)
 			if c.err {
 				var ce *ConversionError
 				if !errors.As(err, &ce) {
@@ -182,6 +193,25 @@ func TestParseOllamaChatStream(t *testing.T) {
 		}
 		if c.FinishReason != chat.FinishToolCalls {
 			t.Errorf("finish = %q", c.FinishReason)
+		}
+	})
+	t.Run("logprobs are progress", func(t *testing.T) {
+		in := `{"message":{"role":"assistant","content":""},"done":false,"logprobs":[{"token":"a"},{"token":"b"}]}
+{"message":{"role":"assistant","content":"x"},"done":false,"logprobs":[{"token":"x"}]}
+{"message":{"role":"assistant","content":""},"done":false}
+{"message":{"role":"assistant","content":""},"done":true,"logprobs":[{"token":"z"}]}
+`
+		evs, err := collect(t, ParseOllamaChatStream, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []struct {
+			n    int
+			only bool
+		}{{2, true}, {1, false}, {0, false}, {1, false}} {
+			if evs[i].Progress != want.n || evs[i].IsProgress() != want.only {
+				t.Errorf("event %d: progress=%d only=%v, want %+v", i, evs[i].Progress, evs[i].IsProgress(), want)
+			}
 		}
 	})
 	t.Run("length", func(t *testing.T) {

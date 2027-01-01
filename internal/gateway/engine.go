@@ -343,9 +343,16 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 		rec.Attempts = append(rec.Attempts, at)
 	}()
 
+	prog := progress{clock: e.Clock, log: e.Log.With("alias", c.Alias.Name, "upstream_model", t.UpstreamModel)}
+	defer func() {
+		if res.err != nil {
+			prog.failed(res.err)
+		}
+	}()
+
 	rec.ProviderID, rec.UpstreamModel = t.Provider.ID, t.UpstreamModel
-	plan, err := upstream.PlanChat(t.Provider, t.UpstreamModel, c.Inbound, prm, func() *upstream.ThinkSupport {
-		return e.Shows.Get(parent, t.Provider, t.UpstreamModel).Thinking()
+	plan, err := upstream.PlanChat(t.Provider, t.UpstreamModel, c.Inbound, prm, func() *upstream.OllamaModel {
+		return e.Shows.Get(parent, t.Provider, t.UpstreamModel).Model()
 	})
 	if err != nil {
 		at.Result = "conversion_error"
@@ -471,7 +478,16 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 			}
 			if it.ev != nil {
 				ev := it.ev
+				if !plan.Passthrough && ev.IsProgress() {
+					// Generating, but nothing to deliver yet. The client is kept
+					// alive by the keepalive timer.
+					wd.disarm(gwerr.PhaseTTFT)
+					wd.arm(gwerr.PhaseIdle, eff.Idle.D)
+					prog.add(ev.Progress)
+					continue
+				}
 				if ev.IsToken() {
+					prog.delivered()
 					if !gotToken {
 						gotToken = true
 						acc.FirstTokenAt = e.Clock.Now()

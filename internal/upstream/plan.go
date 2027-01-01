@@ -61,8 +61,16 @@ type Inbound struct {
 	Header http.Header
 }
 
-// ThinkLookup returns an Ollama model's thinking controls (nil = unknown).
-type ThinkLookup func() *ThinkSupport
+// OllamaModel is what building a request needs to know about an Ollama model.
+type OllamaModel struct {
+	Think *ThinkSupport // thinking controls (nil = unknown)
+	// ToolLogprobs: the model accepts logprobs together with tools. Ollama
+	// rejects that combination with 400 for models it has no parser for.
+	ToolLogprobs bool
+}
+
+// ModelLookup returns an Ollama model's metadata (nil = unknown).
+type ModelLookup func() *OllamaModel
 
 // Kind is the inbound endpoint family.
 type Kind string
@@ -101,9 +109,9 @@ func checkConvertible(req *chat.Request) error {
 // upstream speaks the inbound format the request is passed through (only the
 // model name is rewritten, streaming is forced and alias parameter rules are
 // applied to the raw JSON); otherwise it is converted via the common format.
-// think is called only when a converted request asks an Ollama model to think;
-// it may be nil.
-func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, think ThinkLookup) (*ChatPlan, error) {
+// lookup is called only when a converted request asks an Ollama model to think
+// or offers it tools; it may be nil.
+func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, lookup ModelLookup) (*ChatPlan, error) {
 	passthrough := in.Raw != nil && prm.PassthroughOK(in.Format)
 	if in.Format == chat.FormatAnthropic && passthrough && p.SupportsAnthropic {
 		raw := prm.ApplyRaw(in.Raw, chat.FormatAnthropic, false)
@@ -160,11 +168,16 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 		if err != nil {
 			return nil, err
 		}
-		var support *ThinkSupport
-		if think != nil && req.Think != nil && req.Think.Enabled {
-			support = think()
+		thinks := req.Think != nil && req.Think.Enabled
+		var info *OllamaModel
+		if lookup != nil && (thinks || in.Kind != KindCompletion && sendsTools(req)) {
+			info = lookup()
 		}
 		if in.Kind == KindCompletion {
+			var support *ThinkSupport
+			if info != nil {
+				support = info.Think
+			}
 			body, err := BuildOllamaGenerate(req, model, support)
 			if err != nil {
 				return nil, err
@@ -172,7 +185,7 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 			return &ChatPlan{URL: joinURL(base, "/api/generate"), Body: body, Format: chat.FormatOllama,
 				Parse: bodyParser(ParseOllamaGenerateStream)}, nil
 		}
-		body, err := BuildOllamaChat(req, model, support)
+		body, err := BuildOllamaChat(req, model, info)
 		if err != nil {
 			return nil, err
 		}

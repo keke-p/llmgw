@@ -26,6 +26,7 @@ type olChatRequest struct {
 	Think     json.RawMessage `json:"think,omitempty"`
 	Truncate  *bool           `json:"truncate,omitempty"`
 	Shift     *bool           `json:"shift,omitempty"`
+	Logprobs  bool            `json:"logprobs,omitempty"`
 }
 
 type olMessage struct {
@@ -47,9 +48,11 @@ type olToolCall struct {
 }
 
 // BuildOllamaChat converts a common request to an Ollama /api/chat body
-// (always streaming). think describes the model's thinking controls (nil =
-// unknown).
-func BuildOllamaChat(req *chat.Request, model string, think *ThinkSupport) ([]byte, error) {
+// (always streaming). info describes the model (nil = unknown).
+func BuildOllamaChat(req *chat.Request, model string, info *OllamaModel) ([]byte, error) {
+	if info == nil {
+		info = &OllamaModel{}
+	}
 	out := olChatRequest{Model: model, Stream: true, KeepAlive: req.KeepAlive, Truncate: req.Truncate, Shift: req.Shift}
 
 	toolNames := map[string]string{} // tool_call_id -> function name
@@ -87,16 +90,24 @@ func BuildOllamaChat(req *chat.Request, model string, think *ThinkSupport) ([]by
 		out.Messages = append(out.Messages, om)
 	}
 
-	if req.ToolChoice == nil || req.ToolChoice.Mode != "none" {
+	if sendsTools(req) {
 		for _, t := range req.Tools {
 			out.Tools = append(out.Tools, toOATool(t))
 		}
+		// Ollama withholds a tool call until it is complete, which looks like a
+		// stalled upstream. With logprobs it sends a chunk per token meanwhile.
+		out.Logprobs = info.ToolLogprobs
 	}
 
 	out.Options = ollamaOptions(req)
 	out.Format = ollamaFormat(req)
-	out.Think = think.thinkFor(req.Think)
+	out.Think = info.Think.thinkFor(req.Think)
 	return json.Marshal(out)
+}
+
+// sendsTools reports whether the request offers tools to the model.
+func sendsTools(req *chat.Request) bool {
+	return len(req.Tools) > 0 && (req.ToolChoice == nil || req.ToolChoice.Mode != "none")
 }
 
 // ollamaOptions merges Ollama options with the explicit sampling fields
@@ -159,11 +170,12 @@ type olChatChunk struct {
 		Thinking  string       `json:"thinking"`
 		ToolCalls []olToolCall `json:"tool_calls"`
 	} `json:"message"`
-	Done            bool   `json:"done"`
-	DoneReason      string `json:"done_reason"`
-	PromptEvalCount int    `json:"prompt_eval_count"`
-	EvalCount       int    `json:"eval_count"`
-	Error           string `json:"error"`
+	Logprobs        []json.RawMessage `json:"logprobs"` // one per token; only counted
+	Done            bool              `json:"done"`
+	DoneReason      string            `json:"done_reason"`
+	PromptEvalCount int               `json:"prompt_eval_count"`
+	EvalCount       int               `json:"eval_count"`
+	Error           string            `json:"error"`
 }
 
 // ParseOllamaChatStream reads an Ollama /api/chat NDJSON stream and emits
@@ -186,7 +198,7 @@ func ParseOllamaChatStream(r io.Reader, emit func(*chat.Event) error) error {
 			if c.Error != "" {
 				return &StreamError{Message: c.Error}
 			}
-			ev := &chat.Event{Raw: append([]byte(nil), raw...), RawFormat: chat.FormatOllama}
+			ev := &chat.Event{Raw: append([]byte(nil), raw...), RawFormat: chat.FormatOllama, Progress: len(c.Logprobs)}
 			if c.Message != nil {
 				ev.Role = c.Message.Role
 				ev.Content = c.Message.Content
