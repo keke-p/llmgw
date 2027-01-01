@@ -132,6 +132,7 @@ Claude Code 等の Anthropic SDK 系クライアントから、`ANTHROPIC_BASE_U
   - `parser` のないモデルでは Ollama が tools と logprobs の併用を 400 で拒否するため付けず、従来どおり判定する。パススルーと `openai_compatible` も対象外
   - モデルの読み込み中とプロンプト処理中は生存信号がなく、従来どおり `ttft_timeout` で判定する
   - 生成が止まらずに続く場合の歯止めは `max_duration` である
+- **プロンプト処理の進捗（llama.cpp）**：プロバイダ設定 `prompt_progress`（既定 false、`openai_compatible` のみ）が有効なら、`/chat/completions` への要求に `return_progress: true` を付ける。応答の `prompt_progress.processed` が増えたら `ttft_timeout` を解除し、`idle_timeout` を測り直す（増えていない通知は無視する）。クライアント自身が `return_progress: true` を指定した場合を除き、進捗チャンクは転送しない。処理中は30秒ごとに Info ログ、その状態での失敗は Warn ログに出す
   - 未配信のトークンがある間は30秒ごとに、エイリアス・上流モデル名・未配信トークン数・tok/s を Info ログに出す。その状態で失敗したら、最後の受信からの経過秒数とエラーを加えて Warn ログに出す
 
 #### 上流へは常にストリーミングで要求する

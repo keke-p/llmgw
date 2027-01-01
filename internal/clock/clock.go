@@ -129,3 +129,15 @@ func (c *Fake) Active() int {
 	}
 	return n
 }
+
+// Next returns the time until the earliest armed timer fires.
+func (c *Fake) Next() (d time.Duration, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, t := range c.timers {
+		if r := t.at.Sub(c.now); t.active && (!ok || r < d) {
+			d, ok = r, true
+		}
+	}
+	return d, ok
+}

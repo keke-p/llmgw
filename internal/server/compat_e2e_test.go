@@ -501,12 +501,12 @@ func TestAdminProviderAdjustments(t *testing.T) {
 	a.login(adminPassword)
 	_, out := a.do("POST", "/admin/api/providers", `{"name":"p","type":"openai_compatible","base_url":"http://127.0.0.1:1","use_max_tokens":true}`)
 	p := out["provider"].(map[string]any)
-	if p["use_max_tokens"] != true || p["fill_reasoning_content"] != false {
+	if p["use_max_tokens"] != true || p["fill_reasoning_content"] != false || p["prompt_progress"] != false {
 		t.Errorf("created = %v", p)
 	}
 	path := "/admin/api/providers/" + itoa(int64(p["id"].(float64)))
-	a.do("PATCH", path, `{"use_max_tokens":false,"fill_reasoning_content":true}`)
-	if _, p = a.do("GET", path, ""); p["use_max_tokens"] != false || p["fill_reasoning_content"] != true {
+	a.do("PATCH", path, `{"use_max_tokens":false,"fill_reasoning_content":true,"prompt_progress":true}`)
+	if _, p = a.do("GET", path, ""); p["use_max_tokens"] != false || p["fill_reasoning_content"] != true || p["prompt_progress"] != true {
 		t.Errorf("updated = %v", p)
 	}
 }

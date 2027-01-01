@@ -81,7 +81,7 @@ func (u *toolUpstream) logprobs() any {
 type logLines chan string
 
 func (l logLines) Write(b []byte) (int, error) {
-	if strings.Contains(string(b), "undelivered_tokens") {
+	if strings.Contains(string(b), "tok_per_s") {
 		l <- string(b)
 	}
 	return len(b), nil

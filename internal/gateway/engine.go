@@ -486,6 +486,18 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 					prog.add(ev.Progress)
 					continue
 				}
+				if plan.PromptProgress && ev.Prompt != nil && !ev.IsToken() && !ev.IsTerminal() {
+					// A report without an advance is no sign of life: llama.cpp also
+					// sends one when only another slot made progress.
+					if prog.advances(ev.Prompt) {
+						wd.disarm(gwerr.PhaseTTFT)
+						wd.arm(gwerr.PhaseIdle, eff.Idle.D)
+						prog.prompt(ev.Prompt)
+					}
+					if plan.HidePromptProgress {
+						continue
+					}
+				}
 				if ev.IsToken() {
 					prog.delivered()
 					if !gotToken {

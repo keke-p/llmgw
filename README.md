@@ -232,6 +232,11 @@ OpenCode のバージョンによる違い（ソースで確認した範囲）:
   - 対象は、`ollama show --modelfile <モデル>` に `PARSER` があるモデルだけです。`PARSER` のないモデルでは、Ollama がツールと logprobs の併用を 400 で拒否するので付けません。その場合、ツール呼び出しの生成中は無通信に見えるため、`idle_timeout` を延ばしてください。Ollama 形式のままのパススルーと `openai_compatible` のプロバイダも対象外です。
   - モデルの読み込み中とプロンプト処理（prefill）中は生存信号がなく、`ttft_timeout` で判定します。生存信号が届けば、本文より先でも `ttft_timeout` は解除されます。
   - 生成が止まらずに続く場合の歯止めは `max_duration` です。
+- llama.cpp（`llama-server`）は、ツール呼び出しを少しずつ送るので、生成中の対応は不要です。無通信になるのはプロンプト処理中です。プロバイダの「llama.cpp の進捗通知を使う（return_progress）」を有効にすると、チャット要求に `return_progress: true` を付けます。処理済みトークン数が増えたら `ttft_timeout` を解除し、以後は `idle_timeout` で判定します。30秒ごとに処理済みと全体のトークン数を Info ログに出します。
+  - llama.cpp の独自拡張なので、既定は無効です。他の OpenAI 互換サーバーでは有効にしないでください。
+  - 進捗は1バッチ（`--batch-size`、既定2048トークン）ごとに届きます。1バッチに `idle_timeout` より長くかかるマシンでは、`idle_timeout` を延ばしてください。
+  - Anthropic 形式のパススルーと `/v1/completions` は対象外です。
+  - llama-server 内の順番待ちは `ttft_timeout` に数えられます。プロバイダの同時実行上限を `-np` の値に合わせると、待ち時間はゲートウェイの `queue_timeout` で管理されます。
 - 値は「全体設定 → プロバイダ → エイリアス」の順に上書きされます。各値の実効値と、どの階層から来たかは、エイリアスの編集画面で確認できます。`0` は無制限です。
 - 応答開始後のタイムアウト（keepalive の開始後を含む）はストリーム内エラーになり、再試行しないようクライアントに伝える手段がありません。OpenCode などは同じリクエストを再試行するので、読み込みや prefill に時間がかかるモデルでは `ttft_timeout` を延ばしてください。
 - ストリーミングでは、応答ヘッダを「最初のトークン」か「最初の keepalive（15秒）」の早い方で返します。それより前に失敗すれば通常の HTTP エラーになり、それより後の失敗はストリーム内のエラーになります。keepalive は OpenAI 形式では `: keepalive`、Anthropic 形式では `event: ping` です。Ollama（NDJSON）では送りません。

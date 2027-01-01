@@ -46,6 +46,7 @@ type providerJSON struct {
 	SupportsAnthropic bool                 `json:"supports_anthropic"`
 	UseMaxTokens      bool                 `json:"use_max_tokens"`
 	FillReasoning     bool                 `json:"fill_reasoning_content"`
+	PromptProgress    bool                 `json:"prompt_progress"`
 	ConnectTimeoutMS  *int64               `json:"connect_timeout_ms"`
 	QueueTimeoutMS    *int64               `json:"queue_timeout_ms"`
 	TTFTTimeoutMS     *int64               `json:"ttft_timeout_ms"`
@@ -72,7 +73,7 @@ func msOrNil(d *time.Duration) *int64 {
 func (a *API) providerJSON(ctx context.Context, p *store.Provider, s store.Settings) providerJSON {
 	j := providerJSON{
 		ID: p.ID, Name: p.Name, Type: p.Type, BaseURL: p.BaseURL, HasAPIKey: p.APIKey != "",
-		UseMaxTokens: p.UseMaxTokens, FillReasoning: p.FillReasoningContent,
+		UseMaxTokens: p.UseMaxTokens, FillReasoning: p.FillReasoningContent, PromptProgress: p.PromptProgress,
 		SupportsAnthropic: p.SupportsAnthropic, ConnectTimeoutMS: msOrNil(p.ConnectTimeout),
 		QueueTimeoutMS: msOrNil(p.QueueTimeout), TTFTTimeoutMS: msOrNil(p.TTFTTimeout),
 		IdleTimeoutMS: msOrNil(p.IdleTimeout), MaxDurationMS: msOrNil(p.MaxDuration),
@@ -146,7 +147,7 @@ var providerFields = map[string]bool{
 	"name": true, "type": true, "base_url": true, "api_key": true, "supports_anthropic": true,
 	"connect_timeout_ms": true, "queue_timeout_ms": true, "ttft_timeout_ms": true, "idle_timeout_ms": true,
 	"max_duration_ms": true, "max_concurrency": true, "enabled": true,
-	"use_max_tokens": true, "fill_reasoning_content": true,
+	"use_max_tokens": true, "fill_reasoning_content": true, "prompt_progress": true,
 }
 
 func isNull(b json.RawMessage) bool { return strings.TrimSpace(string(b)) == "null" }
@@ -203,7 +204,7 @@ func applyProviderInput(p *store.Provider, raw map[string]json.RawMessage) (setK
 					return false, nil, errors.New("api_key must be a string or null")
 				}
 			}
-		case "supports_anthropic", "enabled", "use_max_tokens", "fill_reasoning_content":
+		case "supports_anthropic", "enabled", "use_max_tokens", "fill_reasoning_content", "prompt_progress":
 			var b bool
 			if json.Unmarshal(v, &b) != nil {
 				return false, nil, errors.New(f + " must be a boolean")
@@ -215,6 +216,8 @@ func applyProviderInput(p *store.Provider, raw map[string]json.RawMessage) (setK
 				p.UseMaxTokens = b
 			case "fill_reasoning_content":
 				p.FillReasoningContent = b
+			case "prompt_progress":
+				p.PromptProgress = b
 			default:
 				p.SupportsAnthropic = b
 			}

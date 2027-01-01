@@ -304,6 +304,8 @@ type Event struct {
 	// chunk (0 = not reported). They need not be visible in the event: Ollama
 	// withholds a tool call until it is complete.
 	Progress int
+	// Prompt is upstream's report on processing the prompt (nil = none).
+	Prompt *PromptProgress
 	// ID / Model / Created are upstream response metadata (optional).
 	ID      string
 	Created int64
@@ -312,6 +314,12 @@ type Event struct {
 	// wire format it is in.
 	Raw       []byte
 	RawFormat Format
+}
+
+// PromptProgress is how far upstream is through the prompt, in tokens.
+type PromptProgress struct {
+	Processed int `json:"processed"` // including cached tokens
+	Total     int `json:"total"`
 }
 
 // ToolCallDelta is a fragment of a tool call. Fragments with the same Index are

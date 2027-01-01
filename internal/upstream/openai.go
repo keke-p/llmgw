@@ -85,12 +85,16 @@ var passthroughOptions = map[string]string{
 
 // BuildOpenAIChat converts a common request to an OpenAI Chat Completions body
 // (always streaming, with usage). fillReasoning sends reasoning_content on every
-// assistant message, empty where there was none.
-func BuildOpenAIChat(req *chat.Request, model string, fillReasoning bool) ([]byte, error) {
+// assistant message, empty where there was none; promptProgress asks llama.cpp
+// for its prompt processing progress.
+func BuildOpenAIChat(req *chat.Request, model string, fillReasoning, promptProgress bool) ([]byte, error) {
 	body := map[string]any{
 		"model":          model,
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
+	}
+	if promptProgress {
+		body["return_progress"] = true
 	}
 	// Ollama options first so explicit fields win.
 	for k, v := range req.Options {
@@ -334,6 +338,9 @@ type oaChunk struct {
 		CompletionTokens int `json:"completion_tokens"`
 	} `json:"usage"`
 	Error json.RawMessage `json:"error"`
+	// PromptProgress is a llama.cpp extension (return_progress). Kept raw so
+	// that another server's field of this name cannot fail the stream.
+	PromptProgress json.RawMessage `json:"prompt_progress"`
 }
 
 type oaMessage struct {
@@ -398,6 +405,12 @@ func (c *oaChunk) events(raw []byte, stream bool, rawFmt chat.Format) []*chat.Ev
 	}
 	if len(evs) == 0 && raw != nil {
 		evs = append(evs, &chat.Event{ID: c.ID, Created: c.Created, Raw: raw, RawFormat: rawFmt})
+	}
+	if len(c.PromptProgress) > 0 && len(evs) > 0 {
+		var p chat.PromptProgress
+		if json.Unmarshal(c.PromptProgress, &p) == nil && p.Total > 0 {
+			evs[0].Prompt = &p
+		}
 	}
 	return evs
 }

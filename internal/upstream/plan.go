@@ -89,6 +89,9 @@ type ChatPlan struct {
 	Passthrough bool
 	// Header is added to the upstream request.
 	Header http.Header
+	// PromptProgress: upstream was asked to report prompt processing.
+	// HidePromptProgress: the client did not ask for those reports itself.
+	PromptProgress, HidePromptProgress bool
 	// Parse reads the upstream response body and emits events.
 	Parse func(resp *http.Response, emit func(*chat.Event) error) error
 }
@@ -196,6 +199,10 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 		base := OpenAIBase(p.BaseURL)
 		if in.Format == chat.FormatOpenAI && passthrough {
 			raw := adjustOpenAIRaw(p, prm.ApplyRaw(in.Raw, chat.FormatOpenAI, false))
+			progress := p.PromptProgress && in.Kind != KindCompletion
+			if progress {
+				raw = withField(raw, "return_progress", json.RawMessage(`true`))
+			}
 			body, err := PassthroughOpenAIChat(raw, model)
 			if err != nil {
 				return nil, err
@@ -205,7 +212,8 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 					Passthrough: true, Parse: parseOpenAICompletionResponse}, nil
 			}
 			return &ChatPlan{URL: joinURL(base, "/chat/completions"), Body: body, Format: chat.FormatOpenAI,
-				Passthrough: true, Parse: parseOpenAIResponse}, nil
+				Passthrough: true, Parse: parseOpenAIResponse,
+				PromptProgress: progress, HidePromptProgress: string(in.Raw["return_progress"]) != "true"}, nil
 		}
 		if in.Kind == KindCompletion {
 			return nil, &ConversionError{"text completions require an OpenAI-compatible request"}
@@ -214,12 +222,12 @@ func PlanChat(p *store.Provider, model string, in *Inbound, prm *params.Params, 
 		if err != nil {
 			return nil, err
 		}
-		body, err := BuildOpenAIChat(req, model, p.FillReasoningContent)
+		body, err := BuildOpenAIChat(req, model, p.FillReasoningContent, p.PromptProgress)
 		if err != nil {
 			return nil, err
 		}
 		return &ChatPlan{URL: joinURL(base, "/chat/completions"), Body: body, Format: chat.FormatOpenAI,
-			Parse: parseOpenAIResponse}, nil
+			Parse: parseOpenAIResponse, PromptProgress: p.PromptProgress, HidePromptProgress: true}, nil
 	}
 	return nil, fmt.Errorf("unknown provider type %q", p.Type)
 }

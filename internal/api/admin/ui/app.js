@@ -425,11 +425,14 @@ async function editProvider(p) {
   const anth = h('input', { type: 'checkbox', checked: p.supports_anthropic });
   const maxTok = h('input', { type: 'checkbox', checked: p.use_max_tokens });
   const fillReason = h('input', { type: 'checkbox', checked: p.fill_reasoning_content });
+  const promptProg = h('input', { type: 'checkbox', checked: p.prompt_progress });
   const oaBox = h('div', { class: 'mv8' },
     h('label', { class: 'check' }, maxTok, '出力上限を max_tokens で送る',
       h('span', { class: 'muted small' }, '（max_completion_tokens を受け付けない上流向け）')),
     h('label', { class: 'check' }, fillReason, '欠けた reasoning_content を空文字で補う',
-      h('span', { class: 'muted small' }, '（ツール使用時に過去の思考を必須とする DeepSeek 向け）')));
+      h('span', { class: 'muted small' }, '（ツール使用時に過去の思考を必須とする DeepSeek 向け）')),
+    h('label', { class: 'check' }, promptProg, 'llama.cpp の進捗通知を使う（return_progress）',
+      h('span', { class: 'muted small' }, '（長いプロンプトの処理中に TTFT で切らない。llama.cpp 専用）')));
   const syncType = () => { oaBox.hidden = type.value !== 'openai_compatible'; };
   type.addEventListener('change', syncType); syncType();
   const enabled = h('input', { type: 'checkbox', checked: p.enabled });
@@ -449,7 +452,7 @@ async function editProvider(p) {
     h('h2', {}, 'タイムアウト（空欄は全体設定を継承）'), to.el);
   const payload = () => {
     const o = { name: name.value, type: type.value, base_url: url.value, enabled: enabled.checked,
-      max_concurrency: intOrNull(conc.value), use_max_tokens: maxTok.checked, fill_reasoning_content: fillReason.checked, ...to.values() };
+      max_concurrency: intOrNull(conc.value), use_max_tokens: maxTok.checked, fill_reasoning_content: fillReason.checked, prompt_progress: promptProg.checked, ...to.values() };
     if (!isNew || anth.checked) o.supports_anthropic = anth.checked;
     if (key.value) o.api_key = key.value; else if (clearKey.checked) o.api_key = null;
     return o;
