@@ -41,7 +41,7 @@ func TestLiveRunningAndQueued(t *testing.T) {
 	pid := h.provider("gpu", "ollama", up.URL)
 	h.exec(`UPDATE providers SET max_concurrency = 1 WHERE id = ?`, pid)
 	h.alias("m", tgt{pid, "x"})
-	h.onlyTimeouts(map[string]any{"queue_timeout_ms": 60_000, "idle_timeout_ms": 120_000})
+	h.onlyTimeouts(map[string]any{"queue_timeout_ms": 60_000, "idle_timeout_ms": 120_000, "max_duration_ms": 1_800_000})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -52,18 +52,19 @@ func TestLiveRunningAndQueued(t *testing.T) {
 	h.waitLive("one queued", func(l []gateway.LiveRequest) bool { return len(l) == 2 && l[1].QueuePosition == 1 })
 	h.postAsync(ctx, "/v1/chat/completions", liveChat("third"))
 	h.waitLive("two queued", func(l []gateway.LiveRequest) bool { return len(l) == 3 && l[2].QueuePosition == 2 })
-	h.waitTimers(3) // idle of the first, queue of the others
+	h.waitTimers(4) // idle and max_duration of the first, queue of the others
 	h.clock.Advance(10 * time.Second)
 
 	l := h.srv.engine.Live.Snapshot(h.clock.Now())
 	if r := l[0]; r.Phase != gateway.LiveGenerating || r.Prompt != "first" || r.Output != "hello" || r.OutputKind != "content" ||
 		r.ProviderName != "gpu" || r.UpstreamModel != "x" || r.KeyName != "test" || r.Alias != "m" ||
-		r.SilentMS != 10_000 || r.TimeoutMS != 120_000 || r.QueuePosition != 0 {
+		r.SilentMS != 10_000 || r.TimeoutMS != 120_000 ||
+		r.RunMS != 10_000 || r.MaxDurationMS != 1_800_000 || r.QueuePosition != 0 {
 		t.Errorf("running = %+v", r)
 	}
 	for i, want := range []string{"second", "third"} {
 		if r := l[i+1]; r.Phase != gateway.LiveQueueProvider || r.Prompt != want || r.ProviderName != "gpu" ||
-			r.PhaseMS != 10_000 || r.TimeoutMS != 60_000 {
+			r.PhaseMS != 10_000 || r.RunMS != 0 || r.MaxDurationMS != 0 || r.TimeoutMS != 60_000 {
 			t.Errorf("queued = %+v", r)
 		}
 	}

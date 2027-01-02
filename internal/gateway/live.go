@@ -76,6 +76,10 @@ type LiveRequest struct {
 	// output is generated, every sign of life restarts it.
 	SilentMS  int64 `json:"silent_ms"`
 	TimeoutMS int64 `json:"timeout_ms"`
+	// RunMS is the time since the request first got its slots, which
+	// max_duration limits (MaxDurationMS, 0 = unlimited).
+	RunMS         int64 `json:"run_ms"`
+	MaxDurationMS int64 `json:"max_duration_ms"`
 
 	PromptProgress *chat.PromptProgress `json:"prompt_progress"`
 	// Tokens is an estimate: upstream chunks with output, or the exact count
@@ -105,6 +109,8 @@ type liveEntry struct {
 
 	startedAt, phaseAt, signAt time.Time // request, phase, last sign of life
 	timeout, idle              time.Duration
+	runAt                      time.Time // start of max_duration (zero = not running or not limited)
+	maxDuration                time.Duration
 
 	firstAt, lastAt              time.Time // generated tokens
 	firstTokens                  int
@@ -228,6 +234,13 @@ func (e *liveEntry) enqueue(phase string, now time.Time, timeout time.Duration) 
 	e.setPhase(phase, now, timeout)
 }
 
+// running: queueing is over and max_duration starts.
+func (e *liveEntry) running(now time.Time, maxDuration time.Duration) {
+	e.live.mu.Lock()
+	defer e.live.mu.Unlock()
+	e.runAt, e.maxDuration = now, maxDuration
+}
+
 // attempt: target n is being tried. Output of an earlier attempt is dropped.
 func (e *liveEntry) attempt(t store.Target, n int, now time.Time, eff timeouts.Effective) {
 	e.live.mu.Lock()
@@ -324,6 +337,9 @@ func (e *liveEntry) snapshot(now time.Time) LiveRequest {
 	r.PhaseMS = now.Sub(e.phaseAt).Milliseconds()
 	r.SilentMS = now.Sub(e.signAt).Milliseconds()
 	r.TimeoutMS = e.timeout.Milliseconds()
+	if !e.runAt.IsZero() {
+		r.RunMS, r.MaxDurationMS = now.Sub(e.runAt).Milliseconds(), e.maxDuration.Milliseconds()
+	}
 	if d := e.lastAt.Sub(e.firstAt).Seconds(); d > 0 {
 		r.TokPerS = round1(float64(r.Tokens-e.firstTokens) / d)
 	}

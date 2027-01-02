@@ -324,11 +324,29 @@ function liveProgressText(r) {
   return '';
 }
 
-// liveSilence shows the running timeout once upstream has been quiet a while.
-function liveSilence(r) {
-  if (liveQueued(r) || r.phase === 'finishing' || r.silent_ms < 5000) return ['', 'small muted'];
-  const near = r.timeout_ms > 0 && r.silent_ms > r.timeout_ms / 2;
-  return [`無通信 ${fmtSec(r.silent_ms)}` + (r.timeout_ms ? ` / 上限 ${fmtSec(r.timeout_ms)}` : ''), near ? 'small err-text' : 'small muted'];
+// liveTimers names the timeout that is running in each phase.
+const liveTimers = {
+  queue_key: ['キュー待ち', 'queue_timeout'], queue_provider: ['キュー待ち', 'queue_timeout'],
+  connecting: ['接続待ち', 'connect_timeout'], waiting: ['最初のトークン待ち', 'ttft_timeout'],
+  prompt: ['無通信', 'idle_timeout'], generating: ['無通信', 'idle_timeout'],
+};
+
+// liveLimit returns [text, class] for a running timeout.
+function liveLimit(label, ms, limit, setting) {
+  return [`${label} ${fmtSec(ms)} / ${limit ? '上限 ' + fmtSec(limit) : '上限なし'}（${setting}）`,
+    limit > 0 && ms > limit / 2 ? 'small err-text' : 'small muted'];
+}
+
+// liveWait shows the timeout of the phase once it has been running a while.
+function liveWait(r) {
+  const t = liveTimers[r.phase];
+  return t && r.silent_ms >= 5000 ? liveLimit(t[0], r.silent_ms, r.timeout_ms, t[1]) : ['', 'small muted'];
+}
+
+// liveTotal shows the limit on the whole request, which applies in every phase.
+function liveTotal(r) {
+  return r.max_duration_ms && r.run_ms >= 5000 && !liveQueued(r) && r.phase !== 'finishing'
+    ? liveLimit('全体', r.run_ms, r.max_duration_ms, 'max_duration') : ['', 'small muted'];
 }
 
 // liveTable keeps one row per request and updates it in place.
@@ -375,12 +393,13 @@ const liveOutputCell = () => {
   } };
 };
 const liveStateCell = () => {
-  const phase = h('span', {}), progress = h('div', { class: 'small' }), silence = h('div', {});
-  return { nodes: [phase, progress, silence], update: (r) => {
+  const phase = h('span', {}), progress = h('div', { class: 'small' }), wait = h('div', {}), total = h('div', {});
+  return { nodes: [phase, progress, wait, total], update: (r) => {
     const [label, kind] = livePhases[r.phase] || [r.phase, ''];
     setText(phase, label, 'badge' + (kind ? ' ' + kind : ''));
     setText(progress, liveProgressText(r));
-    setText(silence, ...liveSilence(r));
+    setText(wait, ...liveWait(r));
+    setText(total, ...liveTotal(r));
   } };
 };
 
@@ -449,9 +468,9 @@ async function showLive(id) {
   const values = new Map();
   const draw = (r) => {
     const [label] = livePhases[r.phase] || [r.phase];
-    const silence = liveSilence(r)[0];
     const kv = [
-      ['状態', [label, r.queue_position ? `${r.queue_position}番目` : '', liveProgressText(r), silence].filter(Boolean).join('・')],
+      ['状態', [label, r.queue_position ? `${r.queue_position}番目` : '', liveProgressText(r)].filter(Boolean).join('・')],
+      ['タイムアウト', [liveWait(r)[0], liveTotal(r)[0]].filter(Boolean).join('、') || '—'],
       ['開始', fmtTime(r.started_at)], ['経過', fmtSec(r.elapsed_ms)],
       ['プロバイダ / モデル', r.provider ? `${r.provider} / ${r.upstream_model}` : '—'],
       ['キー / エイリアス', `${r.key_name || '—'} / ${r.alias}`],

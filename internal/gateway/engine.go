@@ -270,6 +270,7 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 		}
 		if !started {
 			started = true
+			live.running(e.Clock.Now(), eff.MaxDuration.D)
 			if eff.MaxDuration.D > 0 {
 				deadline = e.Clock.Now().Add(eff.MaxDuration.D)
 			}
