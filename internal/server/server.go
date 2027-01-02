@@ -151,6 +151,7 @@ func (s *Server) routes() {
 		ClientIP:     func(r *http.Request) string { return clientIP(r, s.cfg.TrustedProxies) },
 		HTTPClient:   s.engine.Client,
 		Dispatch:     s.dispatchAs,
+		Live:         &s.engine.Live,
 
 		GuessedContexts: lm.GuessedContexts,
 

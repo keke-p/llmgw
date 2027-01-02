@@ -29,6 +29,7 @@ func (a *API) Register(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /admin/api/audit-logs", a.protected(a.listAudit))
 	a.registerLogs(mux)
+	a.registerLive(mux)
 	a.registerProviders(mux)
 	a.registerAliases(mux)
 	a.registerSettings(mux)

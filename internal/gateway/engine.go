@@ -39,6 +39,8 @@ type Engine struct {
 	Limits *limits.Registry
 	// Shows provides Ollama model metadata.
 	Shows *modelmeta.Shows
+	// Live tracks the requests in progress (admin monitor).
+	Live Live
 }
 
 // acquire takes a concurrency slot, waiting FIFO up to timeout. The wait is
@@ -179,6 +181,8 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 	acc := chat.NewAccumulator()
 	rec.Response = acc
 	defer e.emit(rec)
+	live := e.Live.begin(rec, promptExcerpt(c.Inbound.Req), len(c.Inbound.Req.Messages))
+	defer live.end()
 	// For request logs, record the response the client received in its own
 	// format: streams are assembled into the equivalent complete response, and
 	// partial output of interrupted requests is kept (marked Interrupted).
@@ -224,6 +228,7 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 	if name, limit := keySlot(c.Principal); limit > 0 {
 		t0 := c.Alias.Targets[0]
 		first := timeouts.Resolve(settings, t0.Provider, t0.Settings(c.Alias))
+		live.queueKey(e.Clock.Now(), first.Queue.D)
 		rel, ge, gone := e.acquire(r.Context(), name, limit, first.Queue.D, rec)
 		if gone {
 			queuedOut()
@@ -250,6 +255,7 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 		}
 		if relP == nil {
 			name, limit := providerSlot(t.Provider)
+			live.queueProvider(t, i+1, e.Clock.Now(), eff.Queue.D)
 			var ge *gwerr.Error
 			var gone bool
 			relP, ge, gone = e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
@@ -271,7 +277,9 @@ func (e *Engine) Chat(w http.ResponseWriter, r *http.Request, c *ChatCall) {
 		if i > 0 {
 			acc.Reset()
 		}
-		res := e.chatAttempt(r.Context(), c, t, eff, deadline, out, acc, rec, prm)
+		live.attempt(t, i+1, e.Clock.Now(), eff)
+		res := e.chatAttempt(r.Context(), c, t, i+1, eff, deadline, out, acc, rec, live, prm)
+		live.finishing(e.Clock.Now())
 		relP() // the upstream connection is closed when chatAttempt returns
 		if res.err == nil && !res.clientGone {
 			rec.StatusCode = out.status
@@ -321,8 +329,8 @@ type item struct {
 	end     bool // parse finished (err == nil means success)
 }
 
-func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target, eff timeouts.Effective,
-	deadline time.Time, out *output, acc *chat.Accumulator, rec *Record, prm *params.Params) (res attemptResult) {
+func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target, n int, eff timeouts.Effective,
+	deadline time.Time, out *output, acc *chat.Accumulator, rec *Record, live *liveEntry, prm *params.Params) (res attemptResult) {
 
 	start := e.Clock.Now()
 	at := Attempt{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, UpstreamModel: t.UpstreamModel}
@@ -378,7 +386,10 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 		}
 		wd.armLimit(gwerr.PhaseMaxDuration, remaining, eff.MaxDuration.D)
 	}
-	trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wd.sent(eff.TTFT.D) }}
+	trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+		wd.sent(eff.TTFT.D)
+		live.sent(n, e.Clock.Now(), eff.TTFT.D)
+	}}
 	req, err := upstream.NewRequest(httptrace.WithClientTrace(ctx, trace), t.Provider, plan.URL, plan.Body)
 	if err != nil {
 		at.Result = "connect_error"
@@ -484,6 +495,7 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 					wd.disarm(gwerr.PhaseTTFT)
 					wd.arm(gwerr.PhaseIdle, eff.Idle.D)
 					prog.add(ev.Progress)
+					live.event(ev, e.Clock.Now())
 					continue
 				}
 				if plan.PromptProgress && ev.Prompt != nil && !ev.IsToken() && !ev.IsTerminal() {
@@ -493,6 +505,7 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 						wd.disarm(gwerr.PhaseTTFT)
 						wd.arm(gwerr.PhaseIdle, eff.Idle.D)
 						prog.prompt(ev.Prompt)
+						live.prompt(*ev.Prompt, e.Clock.Now())
 					}
 					if plan.HidePromptProgress {
 						continue
@@ -510,8 +523,10 @@ func (e *Engine) chatAttempt(parent context.Context, c *ChatCall, t store.Target
 						wd.disarm(gwerr.PhaseTTFT)
 					}
 					wd.arm(gwerr.PhaseIdle, eff.Idle.D)
+					live.event(ev, e.Clock.Now())
 				} else if gotToken && ev.IsTerminal() {
 					wd.arm(gwerr.PhaseIdle, eff.Idle.D)
+					live.event(ev, e.Clock.Now())
 				}
 				acc.Add(ev)
 				if !stream {

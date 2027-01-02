@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 
 	"llmgw/internal/gwerr"
 	"llmgw/internal/params"
@@ -22,6 +23,12 @@ const maxEmbedResponse = 256 << 20
 func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 	rec := e.newRecord(c.Meta, c.Principal, c.Alias.Name, c.Inbound.Format, false)
 	defer e.emit(rec)
+	prompt := ""
+	if len(c.Inbound.Req.Input) > 0 {
+		prompt = firstRunes(strings.TrimSpace(c.Inbound.Req.Input[0]), livePromptRunes)
+	}
+	live := e.Live.begin(rec, prompt, len(c.Inbound.Req.Input))
+	defer live.end()
 	fail := func(ge *gwerr.Error) {
 		rec.StatusCode, rec.Error, rec.TimeoutPhase = ge.Status, ge.Message, ge.Phase
 		rec.ResponseBody = c.Sink.ErrorBody(ge)
@@ -47,6 +54,7 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 	if name, limit := keySlot(c.Principal); limit > 0 {
 		t0 := c.Alias.Targets[0]
 		first := timeouts.Resolve(settings, t0.Provider, t0.Settings(c.Alias))
+		live.queueKey(e.Clock.Now(), first.Queue.D)
 		rel, ge, gone := e.acquire(r.Context(), name, limit, first.Queue.D, rec)
 		if gone {
 			queuedOut()
@@ -69,6 +77,7 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 		}
 		if relP == nil {
 			name, limit := providerSlot(t.Provider)
+			live.queueProvider(t, i+1, e.Clock.Now(), eff.Queue.D)
 			var ge *gwerr.Error
 			var gone bool
 			relP, ge, gone = e.acquire(r.Context(), name, limit, eff.Queue.D, rec)
@@ -81,7 +90,9 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 				return
 			}
 		}
-		body, res := e.embedAttempt(r.Context(), c, t, eff, rec, prm)
+		live.attempt(t, i+1, e.Clock.Now(), eff)
+		body, res := e.embedAttempt(r.Context(), c, t, i+1, eff, rec, live, prm)
+		live.finishing(e.Clock.Now())
 		relP()
 		if res.clientGone {
 			rec.CancelledByClient, rec.StatusCode, rec.Error = true, 499, "client disconnected"
@@ -102,8 +113,8 @@ func (e *Engine) Embed(w http.ResponseWriter, r *http.Request, c *EmbedCall) {
 	}
 }
 
-func (e *Engine) embedAttempt(parent context.Context, c *EmbedCall, t store.Target, eff timeouts.Effective,
-	rec *Record, prm *params.Params) (body []byte, res attemptResult) {
+func (e *Engine) embedAttempt(parent context.Context, c *EmbedCall, t store.Target, n int, eff timeouts.Effective,
+	rec *Record, live *liveEntry, prm *params.Params) (body []byte, res attemptResult) {
 
 	start := e.Clock.Now()
 	at := Attempt{ProviderID: t.Provider.ID, ProviderName: t.Provider.Name, UpstreamModel: t.UpstreamModel}
@@ -140,7 +151,10 @@ func (e *Engine) embedAttempt(parent context.Context, c *EmbedCall, t store.Targ
 	wd := newWatchdog(e.Clock, cancel)
 	defer wd.stop()
 
-	trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wd.sent(eff.TTFT.D) }}
+	trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+		wd.sent(eff.TTFT.D)
+		live.sent(n, e.Clock.Now(), eff.TTFT.D)
+	}}
 	req, err := upstream.NewRequest(httptrace.WithClientTrace(ctx, trace), t.Provider, plan.URL, plan.Body)
 	if err != nil {
 		at.Result = "connect_error"

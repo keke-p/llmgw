@@ -278,6 +278,217 @@ route('dashboard', async () => {
     logTable(errs.data));
 });
 
+// ---------------------------------------------------------------- monitor
+
+const livePhases = {
+  starting: ['準備中', ''], queue_key: ['キューで待機中', 'warn'], queue_provider: ['キューで待機中', 'warn'],
+  connecting: ['接続中', ''], waiting: ['応答待ち', 'warn'], prompt: ['プロンプト処理中', 'warn'],
+  generating: ['生成中', 'ok'], finishing: ['終了処理中', ''],
+};
+const liveOutputKinds = { reasoning: '思考', content: '本文', tool_call: 'ツール呼び出し' };
+const liveQueued = (r) => r.phase === 'queue_key' || r.phase === 'queue_provider';
+const fmtSec = (ms) => { const s = Math.floor(ms / 1000); return s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${String(s % 60).padStart(2, '0')}秒`; };
+const hiddenNote = '（このキーのログモードでは表示しません）';
+
+// poll calls fn every second while el is on the page. It pauses in a hidden
+// tab and stops when fn returns false.
+function poll(el, fn) {
+  const tick = async () => {
+    if (!el.isConnected) return;
+    if (!document.hidden && await fn() === false) return;
+    setTimeout(tick, 1000);
+  };
+  setTimeout(tick, 1000);
+}
+
+// setText touches the DOM only on a change, so that selections and clicks
+// survive the updates.
+function setText(el, text, cls) {
+  if (el.textContent !== text) el.textContent = text;
+  if (cls !== undefined && el.className !== cls) el.className = cls;
+}
+
+function livePromptText(r) { return r.body_hidden ? hiddenNote : r.prompt || '（テキストなし）'; }
+
+// liveProgressText says how far the current phase is.
+function liveProgressText(r) {
+  if (r.phase === 'waiting') return 'モデルの読み込みかプロンプト処理';
+  if (r.phase === 'prompt' && r.prompt_progress) {
+    const p = r.prompt_progress;
+    return `${p.processed.toLocaleString()} / ${p.total.toLocaleString()} トークン（${p.total ? Math.floor((p.processed / p.total) * 100) : 0}%）`;
+  }
+  if (r.phase === 'generating') {
+    return `約${r.tokens.toLocaleString()} トークン` + (r.tok_per_s ? `・${r.tok_per_s} tok/s` : '') +
+      (r.undelivered_tokens ? `（未配信 ${r.undelivered_tokens.toLocaleString()}）` : '');
+  }
+  return '';
+}
+
+// liveSilence shows the running timeout once upstream has been quiet a while.
+function liveSilence(r) {
+  if (liveQueued(r) || r.phase === 'finishing' || r.silent_ms < 5000) return ['', 'small muted'];
+  const near = r.timeout_ms > 0 && r.silent_ms > r.timeout_ms / 2;
+  return [`無通信 ${fmtSec(r.silent_ms)}` + (r.timeout_ms ? ` / 上限 ${fmtSec(r.timeout_ms)}` : ''), near ? 'small err-text' : 'small muted'];
+}
+
+// liveTable keeps one row per request and updates it in place.
+// columns: [title, build() -> {nodes, update(r)}]
+function liveTable(columns, empty) {
+  const rows = new Map();
+  const emptyRow = h('tr', {}, h('td', { colspan: columns.length, class: 'muted' }, empty));
+  const tbody = h('tbody', {}, emptyRow);
+  const el = h('table', { class: 'live' }, h('thead', {}, h('tr', {}, columns.map(([t]) => h('th', {}, t)))), tbody);
+  el.update = (list) => {
+    const ids = new Set(list.map((r) => r.id));
+    for (const [id, row] of rows) if (!ids.has(id)) { row.tr.remove(); rows.delete(id); }
+    list.forEach((r, i) => {
+      let row = rows.get(r.id);
+      if (!row) {
+        const cells = columns.map(([, build]) => build());
+        row = { cells, tr: h('tr', { class: 'clickable', onclick: () => showLive(r.id) }, cells.map((c) => h('td', {}, c.nodes))) };
+        rows.set(r.id, row);
+      }
+      row.cells.forEach((c) => c.update(r));
+      if (tbody.children[i] !== row.tr) tbody.insertBefore(row.tr, tbody.children[i] || null);
+    });
+    if (list.length) emptyRow.remove(); else tbody.append(emptyRow);
+  };
+  return el;
+}
+
+// liveCell is a cell of text lines: [class, text(r)] each.
+const liveCell = (...lines) => () => {
+  const els = lines.map(([cls]) => h('div', { class: cls }));
+  return { nodes: els, update: (r) => lines.forEach(([, text], i) => setText(els[i], text(r))) };
+};
+const liveTargetCell = liveCell(['', (r) => r.provider || '—'], ['mono small', (r) => r.upstream_model],
+  ['small muted', (r) => r.target > 1 ? `${r.target}番目のターゲット` : '']);
+const liveClientCell = liveCell(['', (r) => r.key_name || '—'], ['mono small', (r) => r.alias], ['small muted', (r) => r.endpoint]);
+const livePromptCell = liveCell(['small clamp', livePromptText], ['small muted', (r) =>
+  !r.message_count ? '' : r.endpoint.includes('/embed') ? `入力 ${r.message_count} 件` : `メッセージ ${r.message_count} 件`]);
+const liveOutputCell = () => {
+  const kind = h('div', { class: 'small muted' }), text = h('div', {});
+  // .tail shows the end of a text that does not fit.
+  return { nodes: [kind, h('div', { class: 'small tail' }, text)], update: (r) => {
+    setText(kind, liveOutputKinds[r.output_kind] || '');
+    setText(text, r.body_hidden && r.output_kind ? hiddenNote : r.output);
+  } };
+};
+const liveStateCell = () => {
+  const phase = h('span', {}), progress = h('div', { class: 'small' }), silence = h('div', {});
+  return { nodes: [phase, progress, silence], update: (r) => {
+    const [label, kind] = livePhases[r.phase] || [r.phase, ''];
+    setText(phase, label, 'badge' + (kind ? ' ' + kind : ''));
+    setText(progress, liveProgressText(r));
+    setText(silence, ...liveSilence(r));
+  } };
+};
+
+function liveProviderCard(p) {
+  const full = p.max_concurrency > 0 && p.active >= p.max_concurrency;
+  return h('div', { class: 'card' },
+    h('div', { class: 'title' }, h('span', {}, p.name),
+      !p.enabled ? badge('無効') : p.health_status === 'error' ? badge('エラー', 'err')
+        : p.queued ? badge(`待ち ${p.queued}`, 'warn') : p.active ? badge('処理中', 'ok') : badge('空き')),
+    h('dl', { class: 'kv' },
+      h('dt', {}, '実行中'), h('dd', { class: full ? 'warn-strong' : '' }, `${p.active} / ${p.max_concurrency || '無制限'}`),
+      h('dt', {}, 'キュー待ち'), h('dd', {}, String(p.queued))));
+}
+
+route('monitor', async () => {
+  const cards = h('div', { class: 'cards' });
+  const status = h('span', { class: 'small muted' });
+  const running = liveTable([
+    ['経過', liveCell(['nowrap', (r) => fmtSec(r.elapsed_ms)])],
+    ['プロバイダ / モデル', liveTargetCell],
+    ['キー / エイリアス', liveClientCell],
+    ['プロンプト', livePromptCell],
+    ['状態', liveStateCell],
+    ['出力の末尾', liveOutputCell],
+  ], '処理中のリクエストはありません');
+  const queue = liveTable([
+    ['順番', liveCell(['', (r) => String(r.queue_position)])],
+    ['待ち時間', liveCell(['nowrap', (r) => fmtSec(r.phase_ms)], ['small muted nowrap', (r) => r.timeout_ms ? `上限 ${fmtSec(r.timeout_ms)}` : '上限なし'])],
+    ['待っている枠', liveCell(['', (r) => r.phase === 'queue_key' ? `キー: ${r.key_name}` : `プロバイダ: ${r.provider}`],
+      ['mono small', (r) => r.phase === 'queue_key' ? '' : r.upstream_model])],
+    ['キー / エイリアス', liveClientCell],
+    ['プロンプト', livePromptCell],
+  ], 'キュー待ちはありません');
+  const runningCount = h('span', {}), queueCount = h('span', {});
+  const draw = (d) => {
+    const waiting = d.requests.filter(liveQueued), active = d.requests.filter((r) => !liveQueued(r));
+    const order = (r) => [r.phase === 'queue_key' ? 1 : 0, r.phase === 'queue_key' ? r.key_id : r.provider_id, r.queue_position];
+    waiting.sort((a, b) => { const x = order(a), y = order(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+    cards.replaceChildren(...d.providers.filter((p) => p.enabled || p.active || p.queued).map(liveProviderCard));
+    running.update(active); queue.update(waiting);
+    setText(runningCount, `処理中（${active.length}）`); setText(queueCount, `キュー待ち（${waiting.length}）`);
+    setText(status, '1秒ごとに更新', 'small muted');
+  };
+  draw(await api('GET', '/live'));
+  const root = h('div', {},
+    h('h1', {}, 'モニター', h('span', { class: 'spacer' }), status),
+    cards, h('h2', {}, runningCount), running, h('h2', {}, queueCount), queue,
+    h('p', { class: 'small muted' }, '終わったリクエストは一覧から消えます。結果は', h('a', { href: '#/logs' }, 'ログ'), 'で確認できます。トークン数は受信した断片からの概算です。'));
+  poll(root, async () => {
+    try { draw(await api('GET', '/live')); } catch (e) { setText(status, '更新できません: ' + e.message, 'small err-text'); }
+  });
+  return root;
+});
+
+async function showLive(id) {
+  const first = await guard(() => api('GET', `/live/${id}`));
+  if (!first) return;
+  const ended = h('p', { class: 'warn-text' });
+  const info = h('dl', { class: 'kv' });
+  const sections = [['reasoning', '思考'], ['content', '本文'], ['tool_calls', 'ツール呼び出し']].map(([key, title]) => {
+    const pre = h('pre', {});
+    return { key, pre, box: h('div', {}, h('h2', {}, title), pre) };
+  });
+  const none = h('p', { class: 'muted' }), cut = h('p', { class: 'warn-text' }, '出力が長いため、末尾だけを表示しています');
+  const request = h('pre', {}, '読み込み中…');
+  const values = new Map();
+  const draw = (r) => {
+    const [label] = livePhases[r.phase] || [r.phase];
+    const silence = liveSilence(r)[0];
+    const kv = [
+      ['状態', [label, r.queue_position ? `${r.queue_position}番目` : '', liveProgressText(r), silence].filter(Boolean).join('・')],
+      ['開始', fmtTime(r.started_at)], ['経過', fmtSec(r.elapsed_ms)],
+      ['プロバイダ / モデル', r.provider ? `${r.provider} / ${r.upstream_model}` : '—'],
+      ['キー / エイリアス', `${r.key_name || '—'} / ${r.alias}`],
+      ['エンドポイント', `${r.endpoint}${r.stream ? '（ストリーム）' : ''}`],
+      ['クライアント', `${r.client_ip || '—'}  ${r.user_agent || ''}`], ['セッションID', r.session_id || '—'],
+    ];
+    for (const [k, v] of kv) {
+      if (!values.has(k)) { const dd = h('dd', {}); values.set(k, dd); info.append(h('dt', {}, k), dd); }
+      setText(values.get(k), v);
+    }
+    for (const s of sections) {
+      const follow = s.pre.scrollHeight - s.pre.scrollTop - s.pre.clientHeight < 20;
+      s.box.hidden = !r[s.key];
+      setText(s.pre, r[s.key]);
+      if (follow) s.pre.scrollTop = s.pre.scrollHeight;
+    }
+    none.hidden = sections.some((s) => r[s.key]);
+    setText(none, r.body_hidden ? hiddenNote : 'まだ出力はありません');
+    cut.hidden = !r.output_truncated;
+  };
+  draw(first);
+  ended.hidden = true;
+  const root = h('div', {}, ended, info, cut, sections.map((s) => s.box), none, h('h2', {}, 'リクエスト'), request);
+  if (first.body_hidden) request.textContent = hiddenNote;
+  else api('GET', `/live/${id}/request`).then((d) => { request.textContent = pretty(d.request_body); }, (e) => { request.textContent = e.message; });
+  poll(root, async () => {
+    try { draw(await api('GET', `/live/${id}`)); } catch (e) {
+      if (e.status !== 404) return true; // try again
+      ended.textContent = 'このリクエストは終了しました。表示は最後に取得した時点のものです。結果はログで確認できます。';
+      ended.hidden = false;
+      return false;
+    }
+    return true;
+  });
+  await modal('処理中のリクエスト', root, null, { wide: true });
+}
+
 // ------------------------------------------------------------------- keys
 
 route('keys', async () => {
